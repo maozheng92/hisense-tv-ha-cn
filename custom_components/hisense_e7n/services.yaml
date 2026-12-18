@@ -35,7 +35,7 @@ send_key:
 launch_app:
   name: Launch app
   description: >
-    Open by speaking 打开{应用名} on LAN ``/..pushwechatvoice`` (same
+    Open by speaking 打开<应用名> on LAN ``/..pushwechatvoice`` (same
     channel as 信号源 / 识图). Do not POST ``/..pushsmartju`` or MQTT
     ``launchapp`` for packages — the TV treats those as media and shows
     播放失败. Store slugs still try MQTT ``launchapp``.
