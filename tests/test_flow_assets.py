@@ -143,11 +143,32 @@ def test_remote_entity_matches_tcl_unnamed_device() -> None:
     assert "mdi:remote" not in text
 
 
-def test_version_is_1_25_10() -> None:
+def test_version_is_1_25_11() -> None:
     manifest = _load("manifest.json")
-    assert manifest["version"] == "1.25.10"
+    assert manifest["version"] == "1.25.11"
     assert not (_ROOT / "www").exists()
     assert not (_ROOT / "select.py").exists()
+
+
+def test_translation_placeholders_match() -> None:
+    import re
+
+    def _walk(node: object, prefix: str = "") -> dict[str, str]:
+        if isinstance(node, str):
+            return {prefix: node}
+        if isinstance(node, dict):
+            out: dict[str, str] = {}
+            for key, value in node.items():
+                out.update(_walk(value, f"{prefix}.{key}" if prefix else key))
+            return out
+        return {}
+
+    en = _walk(_load("translations/en.json"))
+    zh = _walk(_load("translations/zh-Hans.json"))
+    for key in set(en) & set(zh):
+        en_ph = set(re.findall(r"\{([^}]+)\}", en[key]))
+        zh_ph = set(re.findall(r"\{([^}]+)\}", zh[key]))
+        assert en_ph == zh_ph, f"Placeholder mismatch at {key}: {en_ph} != {zh_ph}"
 
 
 def test_browse_media_is_always_advertised() -> None:
