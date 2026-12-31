@@ -40,6 +40,8 @@ from .const import (
     DOMAIN,
     LEGACY_SOURCE_KEY_DELAYS,
     POWER_ON_MODE_WOL,
+    VOLUME_TYPE_ARC,
+    VOLUME_TYPE_TV,
 )
 from .custom_sources import (
     ATTR_NAME,
@@ -78,6 +80,15 @@ from .mute_match import (
     parse_match_threshold,
 )
 from .keys import KEY_MUTE, KEY_VOLUMEDOWN, KEY_VOLUMEUP, normalize_key
+from .volume_ocr import (
+    AUDIO_EARC,
+    AUDIO_OUTPUTS,
+    AUDIO_SPEAKER,
+    VOLUME_OCR_DELAY,
+    VolumeOcr,
+    crop_volume_osd,
+    parse_volume_ocr,
+)
 from .local_http import fetch_device_identity
 from .power import (
     entity_press_call,
@@ -143,11 +154,16 @@ class HisenseTvHub(DataUpdateCoordinator[TvState]):
         self.media_player_entity_id: str | None = None
         self.remote_entity_id: str | None = None
         self.last_app: str | None = None
+        self.audio_output_override: str | None = None
+        self.speaker_volume: int | None = None
+        self.volume_ocr: VolumeOcr | None = None
+        self.volume_ocr_texts: list[str] = []
         self.aijia: AijiaTokens | None = None
         self._aijia_fetch_at = 0.0
         self._pin_notified = False
         self._ocr_gen = 0
         self._mute_gen = 0
+        self._volume_ocr_gen = 0
         self._was_available = False
         client.add_listener(self._on_client_state)
 
@@ -202,9 +218,26 @@ class HisenseTvHub(DataUpdateCoordinator[TvState]):
         volume_up: str | None,
         volume_down: str | None,
     ) -> None:
-        """Optional HA buttons that replace LAN KEY_VOLUME* for +/-."""
+        """Backup HA buttons. Used only when an eARC volume step shows no OSD."""
         self.volume_up_button = normalize_power_on_entity(volume_up)
         self.volume_down_button = normalize_power_on_entity(volume_down)
+
+    @property
+    def audio_output(self) -> str:
+        """内置音箱 or HDMI eARC. OCR wins, then the last switch, then MQTT."""
+        if self.volume_ocr is not None:
+            return self.volume_ocr.mode
+        if self.audio_output_override in AUDIO_OUTPUTS:
+            return self.audio_output_override
+        if self.tv.volume_type == VOLUME_TYPE_TV:
+            return AUDIO_SPEAKER
+        if self.tv.volume_type == VOLUME_TYPE_ARC:
+            return AUDIO_EARC
+        return AUDIO_EARC
+
+    @property
+    def speaker_mode(self) -> bool:
+        return self.audio_output == AUDIO_SPEAKER
 
     async def async_send_key(self, key: str) -> None:
         name = normalize_key(key)
@@ -223,31 +256,114 @@ class HisenseTvHub(DataUpdateCoordinator[TvState]):
         await self.client.async_send_key(key)
 
     async def async_volume_step(self, delta: int) -> None:
-        """Press a configured volume button, else LAN KEY_VOLUME*."""
-        entity = self.volume_up_button if delta > 0 else self.volume_down_button
-        call = entity_press_call(entity)
-        if call is not None:
-            _LOGGER.info(
-                "Volume %s via %s.%s %s",
-                "up" if delta > 0 else "down",
-                call.domain,
-                call.service,
-                call.data.get(ATTR_ENTITY_ID),
-            )
-            try:
-                await self.hass.services.async_call(
-                    call.domain,
-                    call.service,
-                    call.data,
-                    blocking=True,
-                )
-            except HomeAssistantError:
-                _LOGGER.exception(
-                    "Volume button %s.%s failed", call.domain, call.service
-                )
-            return
+        """LAN KEY_VOLUME*, then crop the OSD and read it with RapidOCR.
+
+        Configured volume buttons are only a backup: in HDMI eARC mode, if
+        the crop has neither ``HDMI eARC`` nor a level, press that button once.
+        """
+        mode_before = self.audio_output
         key = KEY_VOLUMEUP if delta > 0 else KEY_VOLUMEDOWN
         await self.client.async_send_key(key)
+        result = await self.async_refresh_volume_from_ocr()
+        if (
+            mode_before == AUDIO_EARC
+            and result is not None
+            and result.missed
+        ):
+            await self._async_press_volume_backup(delta)
+            await self.async_refresh_volume_from_ocr()
+
+    async def async_set_speaker_volume(self, target: int) -> None:
+        """Move built-in speaker volume with LAN steps, then confirm by OCR."""
+        if not self.speaker_mode:
+            raise HomeAssistantError("HDMI eARC 模式没有音量滑块")
+        level = max(0, min(100, int(target)))
+        current = self.speaker_volume
+        if current is None:
+            current = self.tv.volume
+        if current is None:
+            raise HomeAssistantError("还没有识别到内置音箱音量，请先按一次音量加减")
+        delta = level - int(current)
+        key = KEY_VOLUMEUP if delta > 0 else KEY_VOLUMEDOWN
+        for _ in range(abs(delta)):
+            await self.client.async_send_key(key)
+        await self.async_refresh_volume_from_ocr()
+
+    async def async_select_audio_output(self, mode: str) -> None:
+        """Switch 内置音箱 or HDMI eARC."""
+        if mode not in AUDIO_OUTPUTS:
+            raise HomeAssistantError(f"未知音源 {mode}")
+        await self.client.async_select_audio_output(mode)
+        self.audio_output_override = mode
+        self.volume_ocr = None
+        if mode == AUDIO_EARC:
+            self.speaker_volume = None
+        self.async_set_updated_data(self.client.state)
+
+    async def async_refresh_volume_from_ocr(self) -> VolumeOcr | None:
+        """Screenshot, crop the volume pill, and POST the crop to RapidOCR."""
+        url = self.ocr_url
+        if not url:
+            return None
+        self._volume_ocr_gen += 1
+        generation = self._volume_ocr_gen
+        await asyncio.sleep(VOLUME_OCR_DELAY)
+        if generation != self._volume_ocr_gen:
+            return None
+        try:
+            image = await self.client.async_capture_screenshot()
+            crop = await self.hass.async_add_executor_job(crop_volume_osd, image)
+            texts = await self.hass.async_add_executor_job(recognize_image, url, crop)
+        except (OcrError, OSError, RuntimeError, ConnectionError, ValueError) as err:
+            _LOGGER.warning("TV %s volume OCR failed: %s", self.client.host, err)
+            return None
+        if generation != self._volume_ocr_gen:
+            return None
+        result = parse_volume_ocr(texts)
+        self.volume_ocr = result
+        self.volume_ocr_texts = list(result.texts)
+        self.audio_output_override = result.mode
+        if result.mode == AUDIO_SPEAKER and result.level is not None:
+            self.speaker_volume = result.level
+            self.client.state.volume = result.level
+        _LOGGER.debug(
+            "TV %s volume OCR mode=%s level=%s texts=%s",
+            self.client.host,
+            result.mode,
+            result.level,
+            result.texts,
+        )
+        self.async_set_updated_data(self.client.state)
+        return result
+
+    async def _async_press_volume_backup(self, delta: int) -> None:
+        """Press the configured volume button once after a missed eARC step."""
+        entity = self.volume_up_button if delta > 0 else self.volume_down_button
+        call = entity_press_call(entity)
+        if call is None:
+            _LOGGER.info(
+                "TV %s eARC volume OSD missed and no backup volume button is set",
+                self.client.host,
+            )
+            return
+        _LOGGER.info(
+            "Volume %s backup via %s.%s %s",
+            "up" if delta > 0 else "down",
+            call.domain,
+            call.service,
+            call.data.get(ATTR_ENTITY_ID),
+        )
+        try:
+            await self.hass.services.async_call(
+                call.domain,
+                call.service,
+                call.data,
+                blocking=True,
+            )
+        except HomeAssistantError:
+            _LOGGER.exception(
+                "Volume backup button %s.%s failed", call.domain, call.service
+            )
 
     def configure_custom_sources(
         self,

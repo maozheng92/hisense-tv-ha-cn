@@ -40,7 +40,7 @@
       },
       "volume": {
         "title": "Volume buttons",
-        "description": "Optional Home Assistant entities that replace LAN KEY_VOLUME* for media_player volume +/-.",
+        "description": "Optional backup. Used only when an HDMI eARC volume step shows neither HDMI eARC nor a level. Normal volume still uses the TV LAN key.",
         "data": {
           "volume_up_button": "音量加按钮",
           "volume_down_button": "音量减按钮",
@@ -48,10 +48,10 @@
           "音量减按钮": "音量减按钮"
         },
         "data_description": {
-          "volume_up_button": "Optional. Volume up presses this button/switch/script instead of the TV LAN key.",
-          "volume_down_button": "Optional. Volume down presses this button/switch/script instead of the TV LAN key.",
-          "音量加按钮": "可选。填写后，媒体播放器音量加会按下这个按钮/开关/脚本，不再发电视 LAN 键。",
-          "音量减按钮": "可选。填写后，媒体播放器音量减会按下这个按钮/开关/脚本，不再发电视 LAN 键。"
+          "volume_up_button": "Optional. Pressed once if an HDMI eARC volume-up step shows no OSD.",
+          "volume_down_button": "Optional. Pressed once if an HDMI eARC volume-down step shows no OSD.",
+          "音量加按钮": "可选。HDMI eARC 音量加失败时，备份再按一次这个实体。",
+          "音量减按钮": "可选。HDMI eARC 音量减失败时，备份再按一次这个实体。"
         }
       },
       "account": {
@@ -143,7 +143,7 @@
       },
       "volume": {
         "title": "Volume buttons",
-        "description": "Optional entities that replace LAN KEY_VOLUME* for media_player +/-.",
+        "description": "Optional backup. Used only when an HDMI eARC volume step shows neither HDMI eARC nor a level.",
         "data": {
           "volume_up_button": "音量加按钮",
           "volume_down_button": "音量减按钮",
@@ -151,8 +151,8 @@
           "音量减按钮": "音量减按钮"
         },
         "data_description": {
-          "音量加按钮": "可选。音量加会按下这个实体，不再发电视 LAN 键。",
-          "音量减按钮": "可选。音量减会按下这个实体，不再发电视 LAN 键。"
+          "音量加按钮": "可选。HDMI eARC 音量加失败时，备份再按一次这个实体。",
+          "音量减按钮": "可选。HDMI eARC 音量减失败时，备份再按一次这个实体。"
         },
         "submit": "Submit"
       },

@@ -163,9 +163,9 @@ def test_remote_entity_matches_tcl_unnamed_device() -> None:
     assert "Confirm" in text or "Sony IRCC" in text
 
 
-def test_version_is_1_28_0() -> None:
+def test_version_is_1_29_0() -> None:
     manifest = _load("manifest.json")
-    assert manifest["version"] == "1.28.0"
+    assert manifest["version"] == "1.29.0"
     assert not (_ROOT / "www").exists()
     assert not (_ROOT / "select.py").exists()
 
@@ -203,7 +203,17 @@ def test_media_player_matches_sony_braviatv() -> None:
     assert "MediaPlayerState.PAUSED" not in text
     base = text.split("_BASE_SUPPORT = (", 1)[1].split(")", 1)[0]
     assert "MediaPlayerEntityFeature.VOLUME_SET" not in base
+    assert "MediaPlayerEntityFeature.SELECT_SOUND_MODE" in base
+    assert "async def async_set_volume_level" in text
+    assert "async def async_select_sound_mode" in text
     assert 'title="Applications"' in text
+    hub = (_ROOT / "hub.py").read_text(encoding="utf-8")
+    step = hub.split("async def async_volume_step", 1)[1].split(
+        "async def async_set_speaker_volume", 1
+    )[0]
+    assert "async_send_key" in step
+    assert "_async_press_volume_backup" in step
+    assert "volume_up_button if delta" not in step
     assert "current_app, names" not in text
     hub = (_ROOT / "hub.py").read_text(encoding="utf-8")
     visible = hub.split("def visible_source_names", 1)[1].split("def configure_power_on", 1)[0]
@@ -215,7 +225,8 @@ def test_browse_media_is_always_advertised() -> None:
     text = (_ROOT / "media_player.py").read_text(encoding="utf-8")
     base = text.split("_BASE_SUPPORT = (", 1)[1].split(")", 1)[0]
     assert "MediaPlayerEntityFeature.BROWSE_MEDIA" in base
-    assert "_attr_supported_features = _BASE_SUPPORT" in text
+    assert "def supported_features" in text
+    assert "MediaPlayerEntityFeature.VOLUME_SET" in text
     assert "MediaPlayerEntityFeature.SELECT_SOURCE" in text.split("_BASE_SUPPORT = (", 1)[1].split(")", 1)[0]
     assert "EVENT_HOMEKIT_TV_REMOTE_KEY_PRESSED" in text
     assert "resolve_reported_source" in text

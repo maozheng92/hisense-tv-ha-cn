@@ -89,6 +89,11 @@ def proto_ocr():
 
 
 @pytest.fixture(scope="session")
+def proto_volume_ocr():
+    return load_proto("volume_ocr")
+
+
+@pytest.fixture(scope="session")
 def proto_mute_match():
     return load_proto("mute_match")
 

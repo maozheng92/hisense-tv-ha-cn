@@ -1,9 +1,9 @@
 """TV media player for Hisense E7N Pro.
 
 Layout follows official Sony Bravia ``braviatv``: unnamed TV entity,
-``PARALLEL_UPDATES = 1``, ON/OFF state, static feature flags, ``source``
-always a ``source_list`` title, and apps opened from the media browser
-rather than the input list. VOLUME_SET stays off: this TV only has +/-.
+``PARALLEL_UPDATES = 1``, ON/OFF state, ``source`` always a ``source_list``
+title, and apps opened from the media browser rather than the input list.
+Built-in speakers use the Sony volume slider. HDMI eARC keeps volume +/-.
 
 爱家 我的应用 is a cloud column; the media browser is always advertised
 so more-info keeps 「浏览媒体」. iOS Control Center Remote keys arrive as
@@ -53,6 +53,7 @@ from .apps import (
     resolve_app,
 )
 from .const import EVENT_HOMEKIT_TV_REMOTE_KEY_PRESSED
+from .volume_ocr import AUDIO_EARC, AUDIO_OUTPUTS, AUDIO_SPEAKER
 from .custom_sources import resolve_reported_source
 from .entity import HisenseTvEntity, tv_errors
 from .hub import HisenseTvHub, hub_from_entry
@@ -72,8 +73,8 @@ _HINT_MEDIA_IDS = frozenset({"apps", "aijia-login", "apps-hint", "apps-refresh"}
 
 PARALLEL_UPDATES = 1
 
-# No VOLUME_SET: +/- uses MQTT sendkey KEY_VOLUME* + LAN remoter (eARC).
-# VOLUME_STEP only — never a HA slider. Otherwise the same mask as braviatv.
+# VOLUME_SET is added only in 内置音箱 mode. HDMI eARC stays VOLUME_STEP.
+# Otherwise the same mask as braviatv, plus sound-mode switching.
 _BASE_SUPPORT = (
     MediaPlayerEntityFeature.PAUSE
     | MediaPlayerEntityFeature.VOLUME_STEP
@@ -87,6 +88,7 @@ _BASE_SUPPORT = (
     | MediaPlayerEntityFeature.STOP
     | MediaPlayerEntityFeature.PLAY_MEDIA
     | MediaPlayerEntityFeature.BROWSE_MEDIA
+    | MediaPlayerEntityFeature.SELECT_SOUND_MODE
 )
 
 
@@ -120,10 +122,7 @@ class HisenseTvMediaPlayer(HisenseTvEntity, RestoreEntity, MediaPlayerEntity):
     _attr_name = None
     _attr_source: str | None = None
     _attr_source_list: list[str] | None = None
-    # Static flags: HomeKit rebuilds the TV accessory whenever
-    # supported_features or source_list changes. Same mask as braviatv
-    # minus VOLUME_SET (this TV only has volume +/-).
-    _attr_supported_features = _BASE_SUPPORT
+    _attr_sound_mode_list = list(AUDIO_OUTPUTS)
 
     def __init__(self, hub: HisenseTvHub, entry: ConfigEntry) -> None:
         super().__init__(hub, entry)
@@ -172,7 +171,20 @@ class HisenseTvMediaPlayer(HisenseTvEntity, RestoreEntity, MediaPlayerEntity):
         return MediaPlayerState.ON
 
     @property
+    def supported_features(self) -> MediaPlayerEntityFeature:
+        flags = _BASE_SUPPORT
+        if self.hub.speaker_mode:
+            flags |= MediaPlayerEntityFeature.VOLUME_SET
+        return flags
+
+    @property
+    def sound_mode(self) -> str | None:
+        return self.hub.audio_output
+
+    @property
     def volume_level(self) -> float | None:
+        if self.hub.speaker_mode and self.hub.speaker_volume is not None:
+            return max(0.0, min(1.0, self.hub.speaker_volume / 100.0))
         volume = self.hub.tv.volume
         if volume is None:
             return None
@@ -249,11 +261,32 @@ class HisenseTvMediaPlayer(HisenseTvEntity, RestoreEntity, MediaPlayerEntity):
             await self.hub.client.async_turn_off()
 
     async def async_volume_up(self) -> None:
-        await self.hub.async_send_key(KEY_VOLUMEUP)
+        await self.hub.async_volume_step(1)
         self.async_write_ha_state()
 
     async def async_volume_down(self) -> None:
-        await self.hub.async_send_key(KEY_VOLUMEDOWN)
+        await self.hub.async_volume_step(-1)
+        self.async_write_ha_state()
+
+    async def async_set_volume_level(self, volume: float) -> None:
+        with tv_errors():
+            await self.hub.async_set_speaker_volume(round(volume * 100))
+        self.async_write_ha_state()
+
+    async def async_select_sound_mode(self, sound_mode: str) -> None:
+        wanted = sound_mode.strip()
+        if wanted not in AUDIO_OUTPUTS:
+            folded = wanted.casefold().replace(" ", "")
+            if folded in {"内置音箱", "电视扬声器", "speaker", "tvspeaker"}:
+                wanted = AUDIO_SPEAKER
+            elif "earc" in folded or folded in {"hdmiarc", "arc"}:
+                wanted = AUDIO_EARC
+            else:
+                raise ServiceValidationError(
+                    f"Unknown audio output {sound_mode!r}; use 内置音箱 or HDMI eARC"
+                )
+        with tv_errors():
+            await self.hub.async_select_audio_output(wanted)
         self.async_write_ha_state()
 
     async def async_mute_volume(self, mute: bool) -> None:
@@ -468,8 +501,10 @@ class HisenseTvMediaPlayer(HisenseTvEntity, RestoreEntity, MediaPlayerEntity):
         current = self.source
         if current:
             attrs["source"] = current
+        attrs["audio_output"] = self.hub.audio_output
         if self.hub.ocr_url:
             attrs["source_ocr"] = list(self.hub.ocr_texts)
+            attrs["volume_ocr"] = list(self.hub.volume_ocr_texts)
         if self.hub.mute_match_url and self.hub.mute_match is not None:
             attrs["mute_match"] = {
                 "matched": self.hub.mute_match.matched,
