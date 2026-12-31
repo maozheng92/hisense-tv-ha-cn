@@ -19,6 +19,30 @@
     sources: ["save", "sources_done"],
     source_seq_kind: ["source_seq_kind_back"],
   };
+  const INIT_MENU_LABELS = {
+    zh: {
+      connection: "连接",
+      power_on: "开机方式",
+      volume: "音量按钮",
+      sources: "输入源",
+      ocr: "输入源识别",
+      mute: "静音识别",
+      mute_match: "静音识别",
+      account: "爱家账号",
+      save: "保存",
+    },
+    en: {
+      connection: "Connection",
+      power_on: "Power on",
+      volume: "Volume buttons",
+      sources: "Input sources",
+      ocr: "Source OCR",
+      mute: "Mute match",
+      mute_match: "Mute match",
+      account: "爱家 account",
+      save: "Save",
+    },
+  };
 
   function isZh(hass) {
     const lang = String(
@@ -86,6 +110,24 @@
       el.removeAttribute("aria-hidden");
       el.style.removeProperty("display");
     });
+  }
+
+  function fillEmptyMenuLabels(dialog, stepId, hass) {
+    if (stepId !== "init") return;
+    const labels = isZh(hass) ? INIT_MENU_LABELS.zh : INIT_MENU_LABELS.en;
+    for (const menu of deepQuery(dialog, "step-flow-menu")) {
+      const items = deepQuery(
+        menu,
+        "ha-list-item-button, ha-md-list-item, mwc-list-item, ha-list-item"
+      );
+      for (const el of items) {
+        const id = menuItemId(el);
+        const label = labels[id];
+        if (!label) continue;
+        const headline = String(el.headline || "").trim();
+        if (!headline) el.headline = label;
+      }
+    }
   }
 
   function hideMenuItems(dialog, stepId) {
@@ -393,6 +435,7 @@
     const hasButtons = deepQuery(dialog, `[${MARK}]`).length > 0;
     if (dialog._hisenseE7nUiKey === key && marked && hasButtons) {
       hideMenuItems(dialog, step.step_id);
+      fillEmptyMenuLabels(dialog, step.step_id, dialog.hass);
       hideGoBackFields(dialog);
       const existing = findFooter(dialog);
       if (existing) {
@@ -410,6 +453,7 @@
     }
     dialog._hisenseE7nUiKey = key;
     hideMenuItems(dialog, step.step_id);
+    fillEmptyMenuLabels(dialog, step.step_id, dialog.hass);
     hideGoBackFields(dialog);
     injectFooter(dialog, step);
     deepQuery(dialog, `[${MARK}]`).forEach((el) => {

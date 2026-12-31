@@ -92,7 +92,7 @@
           "volume": "音量按钮",
           "sources": "输入源",
           "ocr": "输入源识别",
-          "mute": "静音识别",
+          "mute_match": "静音识别",
           "account": "爱家账号",
           "save": "保存"
         }
@@ -182,7 +182,7 @@
         },
         "submit": "提交"
       },
-      "mute": {
+      "mute_match": {
         "title": "静音识别",
         "description": "静音与取消静音之后截一张图，发给 OpenCV。调用与 curl -X POST \"http://192.168.1.1:9004/match\" -F \"file=@a.jpeg\" -F \"template_name=mute.jpeg\" -F \"threshold=0.8\" 相同。匹配到静音图标则 is_volume_muted 为真。URL 留空则仍只用 MQTT 静音。",
         "data": {

@@ -19,7 +19,7 @@ _FORM_STEPS = (
     "source_delete",
     "source_reorder",
     "ocr",
-    "mute",
+    "mute_match",
     "account",
 )
 _INIT_MENU = (
@@ -28,7 +28,7 @@ _INIT_MENU = (
     "volume",
     "sources",
     "ocr",
-    "mute",
+    "mute_match",
     "account",
     "save",
 )
@@ -68,9 +68,9 @@ def test_zh_uses_button_entity_name() -> None:
     assert zh["options"]["step"]["init"]["menu_options"]["volume"] == "音量按钮"
     assert zh["options"]["step"]["init"]["menu_options"]["account"] == "爱家账号"
     assert zh["options"]["step"]["init"]["menu_options"]["ocr"] == "输入源识别"
-    assert zh["options"]["step"]["init"]["menu_options"]["mute"] == "静音识别"
+    assert zh["options"]["step"]["init"]["menu_options"]["mute_match"] == "静音识别"
     assert zh["options"]["step"]["ocr"]["data"]["ocr_url"] == "RapidOCR API 地址"
-    assert zh["options"]["step"]["mute"]["data"]["match_url"] == "OpenCV 匹配地址"
+    assert zh["options"]["step"]["mute_match"]["data"]["match_url"] == "OpenCV 匹配地址"
     assert zh["options"]["step"]["source_add"]["data"]["识别关键字"] == "识别关键字"
     assert zh["options"]["step"]["init"]["description"].startswith("爱家：{aijia}")
     assert "爱家：{aijia}" in zh["options"]["step"]["account"]["description"]
@@ -116,6 +116,8 @@ def test_footer_script_posts_go_back_and_hides_menu_rows() -> None:
     assert 'step.step_id === "sources"' in script
     assert "dialog-data-entry-flow" in script
     assert 'back: "返回"' in script
+    assert "mute_match: \"静音识别\"" in script
+    assert "fillEmptyMenuLabels" in script
     assert "secondaryAction" in script
     assert "primaryAction" in script
     assert "space-between" in script
@@ -161,9 +163,9 @@ def test_remote_entity_matches_tcl_unnamed_device() -> None:
     assert "Confirm" in text or "Sony IRCC" in text
 
 
-def test_version_is_1_27_0() -> None:
+def test_version_is_1_27_1() -> None:
     manifest = _load("manifest.json")
-    assert manifest["version"] == "1.27.0"
+    assert manifest["version"] == "1.27.1"
     assert not (_ROOT / "www").exists()
     assert not (_ROOT / "select.py").exists()
 
@@ -203,6 +205,8 @@ def test_browse_media_is_always_advertised() -> None:
     assert "can_play=True" not in placeholder
     assert "apps-refresh" in placeholder
     flow = (_ROOT / "config_flow.py").read_text(encoding="utf-8")
+    assert "async def async_step_mute_match" in flow
+    assert "_labeled_options_menu" in flow
     assert "async def _async_commit_aijia_session" in flow
     assert "aijia_status_text" in flow
     assert "default_launch_apps" in text

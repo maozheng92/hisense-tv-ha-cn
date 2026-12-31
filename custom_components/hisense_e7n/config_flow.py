@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from pathlib import Path
 from typing import Any
@@ -227,10 +228,59 @@ _OPTIONS_MENU = [
     "volume",
     "sources",
     "ocr",
-    "mute",
+    "mute_match",
     "account",
     "save",
 ]
+_COMPONENT_DIR = Path(__file__).resolve().parent
+
+
+def _translation_init_menu_labels(language: str | None) -> dict[str, str]:
+    """Load init menu labels so HA can show them without a translation lookup.
+
+    Options-flow menus fall back to an empty headline when the key is missing
+    from the frontend translation cache, which leaves a blank row.
+    """
+    lang = (language or "en").replace("_", "-")
+    names: list[str] = []
+    if lang.lower().startswith("zh"):
+        names.append("zh-Hans")
+    names.extend([lang, "en"])
+    seen: set[str] = set()
+    for name in names:
+        if name in seen:
+            continue
+        seen.add(name)
+        path = _COMPONENT_DIR / "translations" / f"{name}.json"
+        if not path.is_file():
+            continue
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        labels = (
+            data.get("options", {})
+            .get("step", {})
+            .get("init", {})
+            .get("menu_options", {})
+        )
+        if isinstance(labels, dict) and labels:
+            return {
+                str(key): str(value)
+                for key, value in labels.items()
+                if isinstance(value, str) and value.strip()
+            }
+    return {}
+
+
+def _labeled_options_menu(hass: Any) -> dict[str, str]:
+    language = None
+    try:
+        language = hass.config.language
+    except AttributeError:
+        language = None
+    labels = _translation_init_menu_labels(language)
+    return {step_id: labels.get(step_id) or step_id for step_id in _OPTIONS_MENU}
 
 
 def _user_schema() -> vol.Schema:
@@ -826,9 +876,12 @@ class HisenseE7NOptionsFlow(OptionsFlowWithReload):
         self._reset_source_seq()
         return self.async_show_menu(
             step_id="init",
-            menu_options=list(_OPTIONS_MENU),
+            menu_options=self._init_menu_options(),
             description_placeholders=self._menu_placeholders(),
         )
+
+    def _init_menu_options(self) -> dict[str, str]:
+        return _labeled_options_menu(self.hass)
 
     async def async_step_save(
         self, user_input: dict[str, Any] | None = None
@@ -842,7 +895,7 @@ class HisenseE7NOptionsFlow(OptionsFlowWithReload):
         if errors:
             return self.async_show_menu(
                 step_id="init",
-                menu_options=list(_OPTIONS_MENU),
+                menu_options=self._init_menu_options(),
                 description_placeholders=self._menu_placeholders(),
             )
         self._persist_aijia_entry_data()
@@ -900,6 +953,11 @@ class HisenseE7NOptionsFlow(OptionsFlowWithReload):
         return self._show_form("ocr", schema, errors=errors)
 
     async def async_step_mute(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        return await self.async_step_mute_match(user_input)
+
+    async def async_step_mute_match(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         self._ensure_draft()
@@ -960,7 +1018,7 @@ class HisenseE7NOptionsFlow(OptionsFlowWithReload):
                 )
             ),
         }
-        return self._show_form("mute", schema, errors=errors)
+        return self._show_form("mute_match", schema, errors=errors)
 
     def _persist_aijia_entry_data(self) -> None:
         entry = self._entry()

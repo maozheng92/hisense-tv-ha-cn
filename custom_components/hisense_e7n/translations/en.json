@@ -94,7 +94,7 @@
           "volume": "Volume buttons",
           "sources": "Input sources",
           "ocr": "Source OCR",
-          "mute": "Mute match",
+          "mute_match": "Mute match",
           "account": "爱家 account",
           "save": "Save"
         }
@@ -184,7 +184,7 @@
         },
         "submit": "Submit"
       },
-      "mute": {
+      "mute_match": {
         "title": "Mute match",
         "description": "After mute and unmute, capture a screenshot and POST it like curl -X POST \"http://192.168.1.1:9004/match\" -F \"file=@a.jpeg\" -F \"template_name=mute.jpeg\" -F \"threshold=0.8\". A hit means the mute icon is on screen, so is_volume_muted is true. Leave the URL empty to keep MQTT mute only.",
         "data": {
