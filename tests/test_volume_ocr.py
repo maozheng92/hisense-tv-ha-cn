@@ -20,6 +20,16 @@ def test_crop_keeps_the_top_center_volume_band(proto_volume_ocr) -> None:
         assert frame.size == (840, 120)
 
 
+def test_speaker_adjust_kind(proto_volume_ocr) -> None:
+    assert proto_volume_ocr.speaker_adjust_kind(0) == "none"
+    assert proto_volume_ocr.speaker_adjust_kind(1) == "burst"
+    assert proto_volume_ocr.speaker_adjust_kind(-2) == "burst"
+    assert proto_volume_ocr.speaker_adjust_kind(3) == "exact"
+    assert proto_volume_ocr.speaker_adjust_kind(-3) == "exact"
+    assert proto_volume_ocr.speaker_adjust_kind(4) == "probe"
+    assert proto_volume_ocr.speaker_adjust_kind(-10) == "probe"
+
+
 def test_speaker_level_and_earc_modes(proto_volume_ocr) -> None:
     speaker = proto_volume_ocr.parse_volume_ocr(["HDMI3", "4"])
     assert speaker.mode == proto_volume_ocr.AUDIO_SPEAKER

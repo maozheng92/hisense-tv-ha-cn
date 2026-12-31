@@ -84,10 +84,12 @@ from .volume_ocr import (
     AUDIO_EARC,
     AUDIO_OUTPUTS,
     AUDIO_SPEAKER,
+    SPEAKER_SMALL_BURST,
     VOLUME_OCR_DELAY,
     VolumeOcr,
     crop_volume_osd,
     parse_volume_ocr,
+    speaker_adjust_kind,
 )
 from .local_http import fetch_device_identity
 from .power import (
@@ -262,6 +264,12 @@ class HisenseTvHub(DataUpdateCoordinator[TvState]):
         the crop has neither ``HDMI eARC`` nor a level, press that button once.
         """
         mode_before = self.audio_output
+        if mode_before == AUDIO_SPEAKER:
+            # One up/down is a change of 1, which is under 3: send 3 keys,
+            # then calibrate from the cropped OSD.
+            await self._async_send_volume_keys(delta, SPEAKER_SMALL_BURST)
+            await self.async_refresh_volume_from_ocr()
+            return
         key = KEY_VOLUMEUP if delta > 0 else KEY_VOLUMEDOWN
         await self.client.async_send_key(key)
         result = await self.async_refresh_volume_from_ocr()
@@ -278,16 +286,51 @@ class HisenseTvHub(DataUpdateCoordinator[TvState]):
         if not self.speaker_mode:
             raise HomeAssistantError("HDMI eARC 模式没有音量滑块")
         level = max(0, min(100, int(target)))
-        current = self.speaker_volume
+        current = self._speaker_level()
         if current is None:
-            current = self.tv.volume
-        if current is None:
-            raise HomeAssistantError("还没有识别到内置音箱音量，请先按一次音量加减")
+            # One key brings up the volume OSD so OCR can read the level.
+            await self._async_send_volume_keys(1, 1)
+            probed = await self.async_refresh_volume_from_ocr()
+            current = self._level_from_ocr(probed)
+            if current is None:
+                raise HomeAssistantError("还没有识别到内置音箱音量")
         delta = level - int(current)
-        key = KEY_VOLUMEUP if delta > 0 else KEY_VOLUMEDOWN
-        for _ in range(abs(delta)):
-            await self.client.async_send_key(key)
+        kind = speaker_adjust_kind(delta)
+        if kind == "none":
+            await self.async_refresh_volume_from_ocr()
+            return
+        if kind in {"burst", "exact"}:
+            count = SPEAKER_SMALL_BURST if kind == "burst" else abs(delta)
+            await self._async_send_volume_keys(delta, count)
+            await self.async_refresh_volume_from_ocr()
+            return
+        # Change is greater than 3: one key, read the level, then the rest.
+        await self._async_send_volume_keys(delta, 1)
+        probed = await self.async_refresh_volume_from_ocr()
+        measured = self._level_from_ocr(probed)
+        if measured is None:
+            measured = int(current) + (1 if delta > 0 else -1)
+        remaining = level - int(measured)
+        if remaining:
+            await self._async_send_volume_keys(remaining, abs(remaining))
         await self.async_refresh_volume_from_ocr()
+
+    def _speaker_level(self) -> int | None:
+        if self.speaker_volume is not None:
+            return int(self.speaker_volume)
+        if self.tv.volume is not None:
+            return int(self.tv.volume)
+        return None
+
+    def _level_from_ocr(self, result: VolumeOcr | None) -> int | None:
+        if result is not None and result.mode == AUDIO_SPEAKER and result.level is not None:
+            return int(result.level)
+        return self._speaker_level()
+
+    async def _async_send_volume_keys(self, delta: int, count: int) -> None:
+        key = KEY_VOLUMEUP if delta > 0 else KEY_VOLUMEDOWN
+        for _ in range(max(0, int(count))):
+            await self.client.async_send_key(key)
 
     async def async_select_audio_output(self, mode: str) -> None:
         """Switch 内置音箱 or HDMI eARC."""
