@@ -1318,6 +1318,43 @@ class HisenseTvClient:
     async def async_set_volume(self, volume: int) -> None:
         await asyncio.get_running_loop().run_in_executor(None, self.set_volume, volume)
 
+    def select_audio_output(self, mode: str) -> None:
+        """Switch 内置音箱 / HDMI eARC with the same LAN voice port as 信号源."""
+        phrases = {
+            "内置音箱": (
+                "电视扬声器",
+                "切换音频输出到电视扬声器",
+                "声音输出电视扬声器",
+            ),
+            "HDMI eARC": (
+                "HDMI eARC",
+                "切换音频输出到HDMI eARC",
+                "声音输出HDMI eARC",
+            ),
+        }.get(mode)
+        if not phrases:
+            raise ValueError(f"unknown audio output: {mode}")
+        last_status: int | None = None
+        for phrase in phrases:
+            status = push_voice(self.host, phrase)
+            last_status = status
+            if status is not None and 200 <= status < 300:
+                _LOGGER.info("TV audio output %s via voice %s", mode, phrase)
+                if self.mqtt_connected:
+                    try:
+                        self._publish_action("platform_service", "getvolume", "")
+                    except RuntimeError:
+                        _LOGGER.debug("getvolume after audio output failed", exc_info=True)
+                return
+        raise RuntimeError(
+            f"电视没有接受音源切换到 {mode}（HTTP {last_status}）"
+        )
+
+    async def async_select_audio_output(self, mode: str) -> None:
+        await asyncio.get_running_loop().run_in_executor(
+            None, self.select_audio_output, mode
+        )
+
     async def async_change_source(self, source_id: str, source_name: str | None = None) -> None:
         await asyncio.get_running_loop().run_in_executor(
             None, self.change_source, source_id, source_name

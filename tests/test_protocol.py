@@ -20,6 +20,31 @@ def test_key_aliases_match_aijia(proto_keys) -> None:
     assert proto_keys.normalize_key("screenshot") == "screenshot"
     assert proto_keys.normalize_key("截屏") == "screenshot"
     assert proto_keys.normalize_key("capture") == "screenshot"
+    assert proto_keys.normalize_key("arrow_up") == proto_keys.KEY_UP
+    assert proto_keys.normalize_key("Confirm") == proto_keys.KEY_OK
+    assert proto_keys.normalize_key("Return") == proto_keys.KEY_RETURNS
+    assert proto_keys.normalize_key("Options") == proto_keys.KEY_MENU
+    assert proto_keys.normalize_key("Input") == proto_keys.KEY_SOURCE
+    assert proto_keys.normalize_key("VolumeUp") == proto_keys.KEY_VOLUMEUP
+    assert proto_keys.normalize_key("play_pause") == proto_keys.KEY_PLAY
+    assert proto_keys.normalize_key("fast_forward") == proto_keys.KEY_FORWARDS
+    assert proto_keys.normalize_key("information") == proto_keys.KEY_MENU
+    for homekit in (
+        "rewind",
+        "fast_forward",
+        "next_track",
+        "previous_track",
+        "arrow_up",
+        "arrow_down",
+        "arrow_left",
+        "arrow_right",
+        "select",
+        "back",
+        "exit",
+        "play_pause",
+        "information",
+    ):
+        assert proto_keys.normalize_key(homekit)
 
 
 def test_aijia_remoter_has_screenshot_keys(proto_keys) -> None:

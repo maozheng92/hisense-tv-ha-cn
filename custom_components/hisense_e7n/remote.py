@@ -1,4 +1,9 @@
-"""Remote entity that sends VIDAA / 爱家 KEY_* codes."""
+"""Remote entity that sends VIDAA / 爱家 KEY_* codes.
+
+Layout follows official Sony Bravia: unnamed entity on the same device,
+``remote.send_command`` with ``num_repeats``. HomeKit TV / iOS Control
+Center Remote is built from the media_player, not this entity.
+"""
 
 from __future__ import annotations
 
@@ -16,13 +21,21 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 import voluptuous as vol
 
 try:
-    from homeassistant.components.remote import ATTR_DELAY_SECS
+    from homeassistant.components.remote import (
+        ATTR_DELAY_SECS,
+        ATTR_NUM_REPEATS,
+        DEFAULT_DELAY_SECS,
+    )
 except ImportError:  # pragma: no cover
     ATTR_DELAY_SECS = "delay_secs"
+    ATTR_NUM_REPEATS = "num_repeats"
+    DEFAULT_DELAY_SECS = 0.12
 
 from .entity import HisenseTvEntity, tv_errors
 from .hub import HisenseTvHub, hub_from_entry
 from .keys import KEY_POWER, aijia_send_commands, normalize_key
+
+PARALLEL_UPDATES = 1
 
 
 async def async_setup_entry(
@@ -48,8 +61,10 @@ async def async_setup_entry(
 class HisenseTvRemote(HisenseTvEntity, RemoteEntity):
     """Send individual remote keys (works with Universal Remote Card).
 
-    Matches tcl_tv: unnamed entity so HA uses the device name and the
-    remote platform default icon.
+    ``_attr_name = None`` matches official braviatv and tcl_tv: HA uses the
+    device name and the remote platform default icon. ``send_command``
+    accepts 爱家 ``KEY_*``, short aliases, HomeKit names (``arrow_up``),
+    and Sony IRCC names (``Confirm``, ``Return``).
     """
 
     _attr_name = None
@@ -57,6 +72,10 @@ class HisenseTvRemote(HisenseTvEntity, RemoteEntity):
     def __init__(self, hub: HisenseTvHub, entry: ConfigEntry) -> None:
         super().__init__(hub, entry)
         self._attr_unique_id = f"{entry.entry_id}_remote"
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        self.hub.remote_entity_id = self.entity_id
 
     @property
     def is_on(self) -> bool:
@@ -86,15 +105,22 @@ class HisenseTvRemote(HisenseTvEntity, RemoteEntity):
         }
 
     async def async_send_command(self, command: Iterable[str], **kwargs: Any) -> None:
-        repeats = int(kwargs.get("num_repeats") or 1)
-        delay = float(kwargs.get(ATTR_DELAY_SECS) or kwargs.get("delay_secs") or 0.12)
-        for raw in command:
-            key = normalize_key(str(raw))
+        repeats = int(kwargs.get(ATTR_NUM_REPEATS) or kwargs.get("num_repeats") or 1)
+        delay = float(
+            kwargs.get(ATTR_DELAY_SECS)
+            or kwargs.get("delay_secs")
+            or DEFAULT_DELAY_SECS
+        )
+        names = list(command)
+        with tv_errors():
+            first = True
             for _ in range(max(1, repeats)):
-                with tv_errors():
+                for raw in names:
+                    if not first and delay:
+                        await asyncio.sleep(delay)
+                    first = False
+                    key = normalize_key(str(raw))
                     if key == KEY_POWER and not self.hub.client.state.available:
                         await self.hub.async_turn_on()
                     else:
                         await self.hub.async_send_key(key)
-                if delay:
-                    await asyncio.sleep(delay)

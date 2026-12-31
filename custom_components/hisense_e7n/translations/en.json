@@ -40,7 +40,7 @@
       },
       "volume": {
         "title": "Volume buttons",
-        "description": "Optional Home Assistant entities that replace LAN KEY_VOLUME* for media_player volume +/-.",
+        "description": "Optional backup. Used only when an HDMI eARC volume step shows neither HDMI eARC nor a level. Normal volume still uses the TV LAN key.",
         "data": {
           "volume_up_button": "音量加按钮",
           "volume_down_button": "音量减按钮",
@@ -48,10 +48,10 @@
           "音量减按钮": "音量减按钮"
         },
         "data_description": {
-          "volume_up_button": "Optional. Volume up presses this button/switch/script instead of the TV LAN key.",
-          "volume_down_button": "Optional. Volume down presses this button/switch/script instead of the TV LAN key.",
-          "音量加按钮": "可选。填写后，媒体播放器音量加会按下这个按钮/开关/脚本，不再发电视 LAN 键。",
-          "音量减按钮": "可选。填写后，媒体播放器音量减会按下这个按钮/开关/脚本，不再发电视 LAN 键。"
+          "volume_up_button": "Optional. Pressed once if an HDMI eARC volume-up step shows no OSD.",
+          "volume_down_button": "Optional. Pressed once if an HDMI eARC volume-down step shows no OSD.",
+          "音量加按钮": "可选。HDMI eARC 音量加失败时，备份再按一次这个实体。",
+          "音量减按钮": "可选。HDMI eARC 音量减失败时，备份再按一次这个实体。"
         }
       },
       "account": {
@@ -87,12 +87,14 @@
     "step": {
       "init": {
         "title": "Hisense E7N Pro options",
-        "description": "爱家: {aijia}\nPower-on: {power_on}\nVolume +/-: {volume_up} / {volume_down}\nInput sources: {source_count}",
+        "description": "爱家: {aijia}\nPower-on: {power_on}\nVolume +/-: {volume_up} / {volume_down}\nInput sources: {source_count}. Source OCR: {ocr}. Mute match: {mute_match}",
         "menu_options": {
           "connection": "Connection",
           "power_on": "Power on",
           "volume": "Volume buttons",
           "sources": "Input sources",
+          "ocr": "Source OCR",
+          "mute_match": "Mute match",
           "account": "爱家 account",
           "save": "Save"
         }
@@ -141,7 +143,7 @@
       },
       "volume": {
         "title": "Volume buttons",
-        "description": "Optional entities that replace LAN KEY_VOLUME* for media_player +/-.",
+        "description": "Optional backup. Used only when an HDMI eARC volume step shows neither HDMI eARC nor a level.",
         "data": {
           "volume_up_button": "音量加按钮",
           "volume_down_button": "音量减按钮",
@@ -149,8 +151,8 @@
           "音量减按钮": "音量减按钮"
         },
         "data_description": {
-          "音量加按钮": "可选。音量加会按下这个实体，不再发电视 LAN 键。",
-          "音量减按钮": "可选。音量减会按下这个实体，不再发电视 LAN 键。"
+          "音量加按钮": "可选。HDMI eARC 音量加失败时，备份再按一次这个实体。",
+          "音量减按钮": "可选。HDMI eARC 音量减失败时，备份再按一次这个实体。"
         },
         "submit": "Submit"
       },
@@ -164,6 +166,38 @@
         "data_description": {
           "aijia_username": "Clear this field and submit to remove the 爱家 session.",
           "aijia_password": "Required to log in or replace the session. Leave empty to keep the current tokens."
+        },
+        "submit": "Submit"
+      },
+      "ocr": {
+        "title": "Source OCR",
+        "description": "When MQTT connects and after switching an input source, capture a screenshot and POST it like curl -X POST \"http://192.168.1.1:9003/ocr\" -F \"file=@a.jpeg\". Matched OSD text becomes media_player.source. Leave the URL empty to disable.",
+        "data": {
+          "ocr_url": "RapidOCR API URL",
+          "ocr_delay": "Delay after switching source",
+          "ocr_power_on_delay": "Delay after the TV connects"
+        },
+        "data_description": {
+          "ocr_url": "POST /ocr with multipart field file (curl -F file=@image). Empty disables OCR.",
+          "ocr_delay": "Wait for the source OSD after the last key, then screenshot.",
+          "ocr_power_on_delay": "Wait after MQTT comes up, then screenshot."
+        },
+        "submit": "Submit"
+      },
+      "mute_match": {
+        "title": "Mute match",
+        "description": "After mute and unmute, capture a screenshot and POST it like curl -X POST \"http://192.168.1.1:9004/match\" -F \"file=@a.jpeg\" -F \"template_name=mute.jpeg\" -F \"threshold=0.8\". A hit means the mute icon is on screen, so is_volume_muted is true. Leave the URL empty to keep MQTT mute only.",
+        "data": {
+          "match_url": "OpenCV match API URL",
+          "match_template": "Mute template name",
+          "match_threshold": "Match threshold",
+          "match_delay": "Delay after mute or unmute"
+        },
+        "data_description": {
+          "match_url": "POST /match with multipart file, template_name, and threshold. Empty disables mute-icon matching.",
+          "match_template": "Template file name on the matcher, default mute.jpeg.",
+          "match_threshold": "Passed to the matcher as threshold. Default 0.8.",
+          "match_delay": "Wait for the mute OSD after KEY_MUTE, then screenshot."
         },
         "submit": "Submit"
       },
@@ -184,11 +218,13 @@
         "description": "Name the input first. Next you choose this TV's keys or button entities, then how many times to press each one.",
         "data": {
           "name": "Name",
+          "识别关键字": "OCR keywords",
           "hidden": "Hide from source list",
           "interval": "Pause between presses"
         },
         "data_description": {
           "name": "Shown on media_player.select_source (for example HDMI 1).",
+          "识别关键字": "OSD text used to recognize this source. Separate multiple keywords with commas. Leave empty to match the name (HDMI3 matches HDMI 3).",
           "hidden": "Keep the source configured but omit it from the TV source list.",
           "interval": "Seconds to wait after each press except the last."
         },
@@ -207,12 +243,14 @@
         "description": "Current sequence: {sequence}",
         "data": {
           "name": "Name",
+          "识别关键字": "OCR keywords",
           "hidden": "Hide from source list",
           "interval": "Pause between presses",
           "edit_sequence": "Replace press sequence"
         },
         "data_description": {
           "name": "Shown on media_player.select_source (for example HDMI 1).",
+          "识别关键字": "OSD text used to recognize this source. Separate multiple keywords with commas. Leave empty to match the name (HDMI3 matches HDMI 3).",
           "hidden": "Keep the source configured but omit it from the TV source list.",
           "interval": "Seconds to wait after each press except the last.",
           "edit_sequence": "Turn on to pick TV keys or button entities again and set how many times each is pressed."
@@ -301,7 +339,9 @@
       "power_on_required": "This power-on method needs the matching entity, IR command, or Wi-Fi MAC.",
       "volume_button_invalid": "Pick a button, switch, or script entity.",
       "invalid_auth": "爱家 rejected the account or password.",
-      "aijia_connect": "Could not reach 爱家 account servers."
+      "aijia_connect": "Could not reach 爱家 account servers.",
+      "ocr_url_invalid": "Enter an http(s) RapidOCR URL, or leave empty to disable.",
+      "match_url_invalid": "Enter an http(s) OpenCV /match URL, or leave empty to disable."
     }
   },
   "entity": {

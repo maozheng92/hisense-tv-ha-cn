@@ -26,10 +26,13 @@ from .aijia_account import (
     async_fetch_apps,
     tokens_from_entry,
 )
-from .apps import app_choice_name, app_choice_names, resolve_app
+from .apps import app_choice_name, resolve_app
 from .const import (
     CONF_ACCESS_TOKEN,
     CONF_CONTROL_USERNAME,
+    CONF_OCR_DELAY,
+    CONF_OCR_POWER_ON_DELAY,
+    CONF_OCR_URL,
     CONF_REFRESH_TOKEN,
     DATA_COORDINATOR,
     DEFAULT_POWER_ON_COMMAND,
@@ -37,19 +40,55 @@ from .const import (
     DOMAIN,
     LEGACY_SOURCE_KEY_DELAYS,
     POWER_ON_MODE_WOL,
+    VOLUME_TYPE_ARC,
+    VOLUME_TYPE_TV,
 )
 from .custom_sources import (
+    ATTR_NAME,
     KIND_KEY,
     actions_to_wire_keys,
     classify_source_action,
     copy_sources,
     find_custom_source,
     normalize_custom_sources,
+    resolve_reported_source,
     source_actions,
     source_key_delay,
+    source_ocr_labels,
     visible_source_names,
 )
-from .keys import KEY_VOLUMEDOWN, KEY_VOLUMEUP, normalize_key
+from .ocr import (
+    DEFAULT_OCR_DELAY,
+    DEFAULT_OCR_POWER_ON_DELAY,
+    OcrError,
+    clean_ocr_texts,
+    match_source_labels,
+    normalize_ocr_url,
+    parse_ocr_delay,
+    recognize_image,
+)
+from .mute_match import (
+    DEFAULT_MATCH_DELAY,
+    DEFAULT_MATCH_TEMPLATE,
+    DEFAULT_MATCH_THRESHOLD,
+    MatchError,
+    MatchResult,
+    match_image,
+    normalize_match_template,
+    normalize_match_url,
+    parse_match_delay,
+    parse_match_threshold,
+)
+from .keys import KEY_MUTE, KEY_VOLUMEDOWN, KEY_VOLUMEUP, normalize_key
+from .volume_ocr import (
+    AUDIO_EARC,
+    AUDIO_OUTPUTS,
+    AUDIO_SPEAKER,
+    VOLUME_OCR_DELAY,
+    VolumeOcr,
+    crop_volume_osd,
+    parse_volume_ocr,
+)
 from .local_http import fetch_device_identity
 from .power import (
     entity_press_call,
@@ -102,10 +141,30 @@ class HisenseTvHub(DataUpdateCoordinator[TvState]):
         self.custom_sources: list[dict] = []
         self.source_key_delay = DEFAULT_SOURCE_KEY_DELAY
         self.selected_source: str | None = None
+        self.ocr_texts: list[str] = []
+        self.ocr_url_value: str | None = None
+        self.ocr_delay = DEFAULT_OCR_DELAY
+        self.ocr_power_on_delay = DEFAULT_OCR_POWER_ON_DELAY
+        self.match_url_value: str | None = None
+        self.match_template = DEFAULT_MATCH_TEMPLATE
+        self.match_threshold = DEFAULT_MATCH_THRESHOLD
+        self.match_delay = DEFAULT_MATCH_DELAY
+        self.mute_matched: bool | None = None
+        self.mute_match: MatchResult | None = None
+        self.media_player_entity_id: str | None = None
+        self.remote_entity_id: str | None = None
         self.last_app: str | None = None
+        self.audio_output_override: str | None = None
+        self.speaker_volume: int | None = None
+        self.volume_ocr: VolumeOcr | None = None
+        self.volume_ocr_texts: list[str] = []
         self.aijia: AijiaTokens | None = None
         self._aijia_fetch_at = 0.0
         self._pin_notified = False
+        self._ocr_gen = 0
+        self._mute_gen = 0
+        self._volume_ocr_gen = 0
+        self._was_available = False
         client.add_listener(self._on_client_state)
 
     @property
@@ -134,10 +193,6 @@ class HisenseTvHub(DataUpdateCoordinator[TvState]):
             if name and str(name) not in seen:
                 names.append(str(name))
                 seen.add(str(name))
-        for name in app_choice_names(self.tv.apps):
-            if name not in seen:
-                names.append(name)
-                seen.add(name)
         return names
 
     def configure_power_on(
@@ -163,9 +218,26 @@ class HisenseTvHub(DataUpdateCoordinator[TvState]):
         volume_up: str | None,
         volume_down: str | None,
     ) -> None:
-        """Optional HA buttons that replace LAN KEY_VOLUME* for +/-."""
+        """Backup HA buttons. Used only when an eARC volume step shows no OSD."""
         self.volume_up_button = normalize_power_on_entity(volume_up)
         self.volume_down_button = normalize_power_on_entity(volume_down)
+
+    @property
+    def audio_output(self) -> str:
+        """内置音箱 or HDMI eARC. OCR wins, then the last switch, then MQTT."""
+        if self.volume_ocr is not None:
+            return self.volume_ocr.mode
+        if self.audio_output_override in AUDIO_OUTPUTS:
+            return self.audio_output_override
+        if self.tv.volume_type == VOLUME_TYPE_TV:
+            return AUDIO_SPEAKER
+        if self.tv.volume_type == VOLUME_TYPE_ARC:
+            return AUDIO_EARC
+        return AUDIO_EARC
+
+    @property
+    def speaker_mode(self) -> bool:
+        return self.audio_output == AUDIO_SPEAKER
 
     async def async_send_key(self, key: str) -> None:
         name = normalize_key(key)
@@ -178,34 +250,120 @@ class HisenseTvHub(DataUpdateCoordinator[TvState]):
         if name in {"screenshot", "capture", "capturescreen", "截屏"}:
             await self.async_capture_and_store_screenshot()
             return
+        if name == KEY_MUTE:
+            await self.async_toggle_mute()
+            return
         await self.client.async_send_key(key)
 
     async def async_volume_step(self, delta: int) -> None:
-        """Press a configured volume button, else LAN KEY_VOLUME*."""
-        entity = self.volume_up_button if delta > 0 else self.volume_down_button
-        call = entity_press_call(entity)
-        if call is not None:
-            _LOGGER.info(
-                "Volume %s via %s.%s %s",
-                "up" if delta > 0 else "down",
-                call.domain,
-                call.service,
-                call.data.get(ATTR_ENTITY_ID),
-            )
-            try:
-                await self.hass.services.async_call(
-                    call.domain,
-                    call.service,
-                    call.data,
-                    blocking=True,
-                )
-            except HomeAssistantError:
-                _LOGGER.exception(
-                    "Volume button %s.%s failed", call.domain, call.service
-                )
-            return
+        """LAN KEY_VOLUME*, then crop the OSD and read it with RapidOCR.
+
+        Configured volume buttons are only a backup: in HDMI eARC mode, if
+        the crop has neither ``HDMI eARC`` nor a level, press that button once.
+        """
+        mode_before = self.audio_output
         key = KEY_VOLUMEUP if delta > 0 else KEY_VOLUMEDOWN
         await self.client.async_send_key(key)
+        result = await self.async_refresh_volume_from_ocr()
+        if (
+            mode_before == AUDIO_EARC
+            and result is not None
+            and result.missed
+        ):
+            await self._async_press_volume_backup(delta)
+            await self.async_refresh_volume_from_ocr()
+
+    async def async_set_speaker_volume(self, target: int) -> None:
+        """Move built-in speaker volume with LAN steps, then confirm by OCR."""
+        if not self.speaker_mode:
+            raise HomeAssistantError("HDMI eARC 模式没有音量滑块")
+        level = max(0, min(100, int(target)))
+        current = self.speaker_volume
+        if current is None:
+            current = self.tv.volume
+        if current is None:
+            raise HomeAssistantError("还没有识别到内置音箱音量，请先按一次音量加减")
+        delta = level - int(current)
+        key = KEY_VOLUMEUP if delta > 0 else KEY_VOLUMEDOWN
+        for _ in range(abs(delta)):
+            await self.client.async_send_key(key)
+        await self.async_refresh_volume_from_ocr()
+
+    async def async_select_audio_output(self, mode: str) -> None:
+        """Switch 内置音箱 or HDMI eARC."""
+        if mode not in AUDIO_OUTPUTS:
+            raise HomeAssistantError(f"未知音源 {mode}")
+        await self.client.async_select_audio_output(mode)
+        self.audio_output_override = mode
+        self.volume_ocr = None
+        if mode == AUDIO_EARC:
+            self.speaker_volume = None
+        self.async_set_updated_data(self.client.state)
+
+    async def async_refresh_volume_from_ocr(self) -> VolumeOcr | None:
+        """Screenshot, crop the volume pill, and POST the crop to RapidOCR."""
+        url = self.ocr_url
+        if not url:
+            return None
+        self._volume_ocr_gen += 1
+        generation = self._volume_ocr_gen
+        await asyncio.sleep(VOLUME_OCR_DELAY)
+        if generation != self._volume_ocr_gen:
+            return None
+        try:
+            image = await self.client.async_capture_screenshot()
+            crop = await self.hass.async_add_executor_job(crop_volume_osd, image)
+            texts = await self.hass.async_add_executor_job(recognize_image, url, crop)
+        except (OcrError, OSError, RuntimeError, ConnectionError, ValueError) as err:
+            _LOGGER.warning("TV %s volume OCR failed: %s", self.client.host, err)
+            return None
+        if generation != self._volume_ocr_gen:
+            return None
+        result = parse_volume_ocr(texts)
+        self.volume_ocr = result
+        self.volume_ocr_texts = list(result.texts)
+        self.audio_output_override = result.mode
+        if result.mode == AUDIO_SPEAKER and result.level is not None:
+            self.speaker_volume = result.level
+            self.client.state.volume = result.level
+        _LOGGER.debug(
+            "TV %s volume OCR mode=%s level=%s texts=%s",
+            self.client.host,
+            result.mode,
+            result.level,
+            result.texts,
+        )
+        self.async_set_updated_data(self.client.state)
+        return result
+
+    async def _async_press_volume_backup(self, delta: int) -> None:
+        """Press the configured volume button once after a missed eARC step."""
+        entity = self.volume_up_button if delta > 0 else self.volume_down_button
+        call = entity_press_call(entity)
+        if call is None:
+            _LOGGER.info(
+                "TV %s eARC volume OSD missed and no backup volume button is set",
+                self.client.host,
+            )
+            return
+        _LOGGER.info(
+            "Volume %s backup via %s.%s %s",
+            "up" if delta > 0 else "down",
+            call.domain,
+            call.service,
+            call.data.get(ATTR_ENTITY_ID),
+        )
+        try:
+            await self.hass.services.async_call(
+                call.domain,
+                call.service,
+                call.data,
+                blocking=True,
+            )
+        except HomeAssistantError:
+            _LOGGER.exception(
+                "Volume backup button %s.%s failed", call.domain, call.service
+            )
 
     def configure_custom_sources(
         self,
@@ -227,6 +385,110 @@ class HisenseTvHub(DataUpdateCoordinator[TvState]):
         if any(abs(wait - legacy) < 1e-9 for legacy in LEGACY_SOURCE_KEY_DELAYS):
             wait = DEFAULT_SOURCE_KEY_DELAY
         self.source_key_delay = max(0.0, min(5.0, wait))
+
+    def configure_ocr(
+        self,
+        *,
+        url: object | None,
+        delay: object | None = None,
+        power_on_delay: object | None = None,
+    ) -> None:
+        """Store RapidOCR URL and screenshot delays. Empty URL disables OCR."""
+        try:
+            self.ocr_url_value = normalize_ocr_url(url)
+        except ValueError:
+            _LOGGER.warning("Ignoring invalid RapidOCR URL")
+            self.ocr_url_value = None
+        self.ocr_delay = parse_ocr_delay(delay, DEFAULT_OCR_DELAY)
+        self.ocr_power_on_delay = parse_ocr_delay(
+            power_on_delay, DEFAULT_OCR_POWER_ON_DELAY
+        )
+
+    def configure_mute_match(
+        self,
+        *,
+        url: object | None,
+        template: object | None = None,
+        threshold: object | None = None,
+        delay: object | None = None,
+    ) -> None:
+        """Store OpenCV /match URL used after mute and unmute. Empty URL disables it."""
+        try:
+            self.match_url_value = normalize_match_url(url)
+        except ValueError:
+            _LOGGER.warning("Ignoring invalid OpenCV match URL")
+            self.match_url_value = None
+        self.match_template = normalize_match_template(template)
+        self.match_threshold = parse_match_threshold(threshold)
+        self.match_delay = parse_match_delay(delay, DEFAULT_MATCH_DELAY)
+
+    @property
+    def ocr_url(self) -> str | None:
+        return self.ocr_url_value
+
+    @property
+    def mute_match_url(self) -> str | None:
+        return self.match_url_value
+
+    @property
+    def reported_muted(self) -> bool:
+        """Prefer the last OpenCV mute-icon result when matching is enabled."""
+        if self.mute_match_url and self.mute_matched is not None:
+            return self.mute_matched
+        return bool(self.tv.muted)
+
+    async def async_toggle_mute(self) -> None:
+        """Send KEY_MUTE, then screenshot and match the mute icon."""
+        await self.client.async_toggle_mute()
+        await self.async_refresh_mute_from_match()
+
+    async def async_set_mute(self, mute: bool) -> None:
+        """Mute or unmute, then screenshot so OpenCV can confirm the icon."""
+        if self.reported_muted != mute:
+            await self.client.async_toggle_mute()
+        await self.async_refresh_mute_from_match()
+
+    async def async_refresh_mute_from_match(
+        self, *, delay: float | None = None, generation: int | None = None
+    ) -> None:
+        """Screenshot after mute/unmute and POST the frame to OpenCV /match."""
+        url = self.mute_match_url
+        if not url:
+            return
+        if generation is None:
+            self._mute_gen += 1
+            generation = self._mute_gen
+        wait = self.match_delay if delay is None else delay
+        if wait > 0:
+            await asyncio.sleep(wait)
+        if generation != self._mute_gen:
+            return
+        try:
+            image = await self.client.async_capture_screenshot()
+            result = await self.hass.async_add_executor_job(
+                lambda: match_image(
+                    url,
+                    image,
+                    template_name=self.match_template,
+                    threshold=self.match_threshold,
+                )
+            )
+        except (MatchError, OSError, RuntimeError, ConnectionError) as err:
+            _LOGGER.warning("TV %s mute icon match failed: %s", self.client.host, err)
+            return
+        if generation != self._mute_gen:
+            return
+        self.mute_match = result
+        self.mute_matched = result.matched
+        self.client.state.muted = result.matched
+        _LOGGER.debug(
+            "TV %s mute icon match=%s score=%s template=%s",
+            self.client.host,
+            result.matched,
+            result.score,
+            self.match_template,
+        )
+        self.async_set_updated_data(self.client.state)
 
     async def _ensure_source_control(self) -> None:
         """Reconnect MQTT if needed, else wait for the LAN remoter (volume path)."""
@@ -285,6 +547,7 @@ class HisenseTvHub(DataUpdateCoordinator[TvState]):
             raise HomeAssistantError(str(err) or "Could not send source keys") from err
         self.selected_source = str(custom["name"])
         self.async_set_updated_data(self.client.state)
+        await self.async_refresh_source_from_ocr(delay=self.ocr_delay)
 
     async def async_select_source(self, source: str) -> None:
         """Custom KEY macro, MQTT HDMI id, or VIDAA app name (1.22.14 fallback)."""
@@ -298,6 +561,7 @@ class HisenseTvHub(DataUpdateCoordinator[TvState]):
                 await self.client.async_change_source(item["id"], source)
                 self.selected_source = source
                 self.async_set_updated_data(self.client.state)
+                await self.async_refresh_source_from_ocr(delay=self.ocr_delay)
                 return
         app = resolve_app(tv.apps, source)
         if app is not None:
@@ -445,6 +709,79 @@ class HisenseTvHub(DataUpdateCoordinator[TvState]):
         )
         return media_id
 
+    def _schedule_ocr_after_connect(self) -> None:
+        """Read the source OSD once MQTT is up (any power-on path)."""
+        if not self.ocr_url:
+            return
+        self._ocr_gen += 1
+        generation = self._ocr_gen
+        self.hass.async_create_task(
+            self.async_refresh_source_from_ocr(
+                delay=self.ocr_power_on_delay, generation=generation
+            )
+        )
+
+    async def async_refresh_source_from_ocr(
+        self, *, delay: float, generation: int | None = None
+    ) -> None:
+        """Screenshot the OSD, OCR it, and set ``selected_source`` on a match."""
+        url = self.ocr_url
+        if not url:
+            return
+        if generation is None:
+            self._ocr_gen += 1
+            generation = self._ocr_gen
+        if delay > 0:
+            await asyncio.sleep(delay)
+        if generation != self._ocr_gen:
+            return
+        try:
+            image = await self.client.async_capture_screenshot()
+            texts = await self.hass.async_add_executor_job(recognize_image, url, image)
+        except (OcrError, OSError, RuntimeError, ConnectionError) as err:
+            _LOGGER.warning("TV %s source OCR failed: %s", self.client.host, err)
+            return
+        if generation != self._ocr_gen:
+            return
+        self.ocr_texts = clean_ocr_texts(texts)
+        visible = set(self.visible_source_names)
+        entries = [
+            (str(source[ATTR_NAME]), *source_ocr_labels(source))
+            for source in self.custom_sources
+        ]
+        for name in self.visible_source_names:
+            if not any(entry[0] == name for entry in entries):
+                entries.append((name, [name], False))
+        matched = match_source_labels(
+            [entry for entry in entries if entry[0] in visible], self.ocr_texts
+        ) or match_source_labels(entries, self.ocr_texts)
+        if matched:
+            self.selected_source = matched
+            _LOGGER.debug(
+                "TV %s source OCR matched %s from %s",
+                self.client.host,
+                matched,
+                texts,
+            )
+        else:
+            _LOGGER.debug(
+                "TV %s source OCR did not match configured names: %s",
+                self.client.host,
+                texts,
+            )
+        self.async_set_updated_data(self.client.state)
+
+    def _sync_selected_source_from_tv(self, state: TvState) -> None:
+        """Map MQTT sourcename onto source_list when OCR is idle.
+
+        Apps stay off source_list (official Sony Bravia). A running app must
+        not replace the last HDMI / custom input name.
+        """
+        names = self.visible_source_names
+        mapped = resolve_reported_source(state.source_name, names)
+        if mapped:
+            self.selected_source = mapped
+
     @property
     def can_power_on(self) -> bool:
         if self.power_on_mode == POWER_ON_MODE_WOL:
@@ -486,7 +823,12 @@ class HisenseTvHub(DataUpdateCoordinator[TvState]):
 
     @callback
     def _deliver_state(self, state: TvState) -> None:
+        became_available = bool(state.available) and not self._was_available
+        self._was_available = bool(state.available)
+        self._sync_selected_source_from_tv(state)
         self.async_set_updated_data(state)
+        if became_available:
+            self._schedule_ocr_after_connect()
         self._store_control_password(state)
         notification_id = f"{DOMAIN}_pair_{self.device_name}"
         if state.already_paired and not state.needs_pin:

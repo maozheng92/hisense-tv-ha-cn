@@ -81,9 +81,39 @@ ALIASES: dict[str, str] = {
     "capture": "screenshot",
     "capturescreen": "screenshot",
     "截屏": "screenshot",
+    "截图": "screenshot",
     "smart_image": "smart_image",
     "ai": "smart_image",
 }
+
+# HomeKit Television RemoteKey names and Sony Bravia IRCC names people copy
+# from braviatv automations. ``normalize_key`` looks these up case-insensitively.
+SONY_HOMEKIT_ALIASES: dict[str, str] = {
+    "arrow_up": KEY_UP,
+    "arrow_down": KEY_DOWN,
+    "arrow_left": KEY_LEFT,
+    "arrow_right": KEY_RIGHT,
+    "confirm": KEY_OK,
+    "return": KEY_RETURNS,
+    "options": KEY_MENU,
+    "display": KEY_MENU,
+    "information": KEY_MENU,
+    "info": KEY_MENU,
+    "input": KEY_SOURCE,
+    "syncmenu": KEY_SOURCE,
+    "poweroff": KEY_POWER,
+    "poweron": KEY_POWER,
+    "tvpower": KEY_POWER,
+    "play_pause": KEY_PLAY,
+    "fast_forward": KEY_FORWARDS,
+    "next": KEY_CHANNELUP,
+    "prev": KEY_CHANNELDOWN,
+    "previous": KEY_CHANNELDOWN,
+    "next_track": KEY_CHANNELUP,
+    "previous_track": KEY_CHANNELDOWN,
+}
+
+ALIASES.update(SONY_HOMEKIT_ALIASES)
 
 
 @dataclass(frozen=True)
@@ -132,11 +162,17 @@ def aijia_send_commands() -> list[str]:
 
 
 def normalize_key(key: str) -> str:
-    """Accept ``KEY_HOME`` or ``home`` and return the wire key name."""
+    """Accept ``KEY_HOME``, ``home``, HomeKit, or Sony IRCC names."""
     raw = key.strip()
     if not raw:
         raise ValueError("Empty key")
     upper = raw.upper()
     if upper.startswith("KEY_"):
         return upper
-    return ALIASES.get(raw.lower(), upper if upper.startswith("KEY_") else f"KEY_{upper}")
+    lowered = raw.lower()
+    if lowered in ALIASES:
+        return ALIASES[lowered]
+    compact = lowered.replace("-", "_").replace(" ", "_")
+    if compact in ALIASES:
+        return ALIASES[compact]
+    return f"KEY_{upper}"

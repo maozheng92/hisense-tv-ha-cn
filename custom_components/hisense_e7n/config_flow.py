@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from pathlib import Path
 from typing import Any
@@ -68,6 +69,13 @@ from .const import (
     CONF_CLIENT_KEY,
     CONF_CLIENT_UUID,
     CONF_CUSTOM_SOURCES,
+    CONF_MATCH_DELAY,
+    CONF_MATCH_TEMPLATE,
+    CONF_MATCH_THRESHOLD,
+    CONF_MATCH_URL,
+    CONF_OCR_DELAY,
+    CONF_OCR_POWER_ON_DELAY,
+    CONF_OCR_URL,
     CONF_POWER_ON_BUTTON,
     CONF_POWER_ON_COMMAND,
     CONF_POWER_ON_DEVICE,
@@ -100,6 +108,7 @@ from .custom_sources import (
     ATTR_HIDDEN,
     ATTR_INTERVAL,
     ATTR_NAME,
+    ATTR_OCR_KEYWORD,
     DEFAULT_INTERVAL,
     KIND_BUTTON,
     KIND_KEY,
@@ -114,12 +123,33 @@ from .custom_sources import (
     normalize_name,
     parse_button_ids,
     parse_interval,
+    ocr_keyword_raw,
+    parse_ocr_keywords,
     parse_repeat,
     sequence_kind,
     source_names,
     source_payload,
     unique_actions_of_kind,
     unknown_source_actions,
+)
+from .ocr import (
+    DEFAULT_OCR_DELAY,
+    DEFAULT_OCR_POWER_ON_DELAY,
+    MAX_OCR_DELAY,
+    normalize_ocr_url,
+    parse_ocr_delay,
+    saved_ocr_options,
+)
+from .mute_match import (
+    DEFAULT_MATCH_DELAY,
+    DEFAULT_MATCH_TEMPLATE,
+    DEFAULT_MATCH_THRESHOLD,
+    MAX_MATCH_DELAY,
+    normalize_match_template,
+    normalize_match_url,
+    parse_match_delay,
+    parse_match_threshold,
+    saved_match_options,
 )
 from .flow_helpers import (
     button_choice_selector,
@@ -176,6 +206,81 @@ class _SchemaWithBack(vol.Schema):
         if isinstance(data, dict) and _go_back_chosen(data.get(ATTR_GO_BACK)):
             return {ATTR_GO_BACK: True}
         return super().__call__(data)
+
+
+def _draft_ocr_url(raw: Any) -> str | None:
+    try:
+        return normalize_ocr_url(raw)
+    except ValueError:
+        return None
+
+
+def _draft_match_url(raw: Any) -> str | None:
+    try:
+        return normalize_match_url(raw)
+    except ValueError:
+        return None
+
+
+_OPTIONS_MENU = [
+    "connection",
+    "power_on",
+    "volume",
+    "sources",
+    "ocr",
+    "mute_match",
+    "account",
+    "save",
+]
+_COMPONENT_DIR = Path(__file__).resolve().parent
+
+
+def _translation_init_menu_labels(language: str | None) -> dict[str, str]:
+    """Load init menu labels so HA can show them without a translation lookup.
+
+    Options-flow menus fall back to an empty headline when the key is missing
+    from the frontend translation cache, which leaves a blank row.
+    """
+    lang = (language or "en").replace("_", "-")
+    names: list[str] = []
+    if lang.lower().startswith("zh"):
+        names.append("zh-Hans")
+    names.extend([lang, "en"])
+    seen: set[str] = set()
+    for name in names:
+        if name in seen:
+            continue
+        seen.add(name)
+        path = _COMPONENT_DIR / "translations" / f"{name}.json"
+        if not path.is_file():
+            continue
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        labels = (
+            data.get("options", {})
+            .get("step", {})
+            .get("init", {})
+            .get("menu_options", {})
+        )
+        if isinstance(labels, dict) and labels:
+            return {
+                str(key): str(value)
+                for key, value in labels.items()
+                if isinstance(value, str) and value.strip()
+            }
+    return {}
+
+
+def _labeled_options_menu(hass: Any) -> dict[str, str]:
+    language = None
+    try:
+        language = hass.config.language
+    except AttributeError:
+        language = None
+    labels = _translation_init_menu_labels(language)
+    return {step_id: labels.get(step_id) or step_id for step_id in _OPTIONS_MENU}
 
 
 def _user_schema() -> vol.Schema:
@@ -506,6 +611,23 @@ class HisenseE7NOptionsFlow(OptionsFlowWithReload):
             or "",
             CONF_SOURCE_KEY_DELAY: self._clamp_delay(merged.get(CONF_SOURCE_KEY_DELAY)),
             CONF_CUSTOM_SOURCES: copy_sources(merged.get(CONF_CUSTOM_SOURCES)),
+            CONF_OCR_URL: _draft_ocr_url(merged.get(CONF_OCR_URL)),
+            CONF_OCR_DELAY: parse_ocr_delay(
+                merged.get(CONF_OCR_DELAY), DEFAULT_OCR_DELAY
+            ),
+            CONF_OCR_POWER_ON_DELAY: parse_ocr_delay(
+                merged.get(CONF_OCR_POWER_ON_DELAY), DEFAULT_OCR_POWER_ON_DELAY
+            ),
+            CONF_MATCH_URL: _draft_match_url(merged.get(CONF_MATCH_URL)),
+            CONF_MATCH_TEMPLATE: normalize_match_template(
+                merged.get(CONF_MATCH_TEMPLATE)
+            ),
+            CONF_MATCH_THRESHOLD: parse_match_threshold(
+                merged.get(CONF_MATCH_THRESHOLD), DEFAULT_MATCH_THRESHOLD
+            ),
+            CONF_MATCH_DELAY: parse_match_delay(
+                merged.get(CONF_MATCH_DELAY), DEFAULT_MATCH_DELAY
+            ),
             CONF_AIJIA_USERNAME: str(merged.get(CONF_AIJIA_USERNAME) or "").strip(),
             CONF_AIJIA_ACCESS_TOKEN: str(merged.get(CONF_AIJIA_ACCESS_TOKEN) or "").strip(),
             CONF_AIJIA_REFRESH_TOKEN: str(merged.get(CONF_AIJIA_REFRESH_TOKEN) or "").strip(),
@@ -563,10 +685,14 @@ class HisenseE7NOptionsFlow(OptionsFlowWithReload):
         names = source_names(self._data[CONF_CUSTOM_SOURCES])
         volume_up = self._data.get(CONF_VOLUME_UP_BUTTON) or "—"
         volume_down = self._data.get(CONF_VOLUME_DOWN_BUTTON) or "—"
+        ocr_url = self._data.get(CONF_OCR_URL)
+        match_url = self._data.get(CONF_MATCH_URL)
         return {
             "power_on": str(power_on),
             "source_count": str(len(names)),
             "source_names": ", ".join(names) if names else "—",
+            "ocr": ocr_url if isinstance(ocr_url, str) and ocr_url else "—",
+            "mute_match": match_url if isinstance(match_url, str) and match_url else "—",
             "volume_up": str(volume_up),
             "volume_down": str(volume_down),
             "host": str(self._data.get(CONF_HOST) or "—"),
@@ -595,6 +721,8 @@ class HisenseE7NOptionsFlow(OptionsFlowWithReload):
             CONF_SOURCE_KEY_DELAY: self._clamp_delay(
                 cleaned.get(CONF_SOURCE_KEY_DELAY, DEFAULT_SOURCE_KEY_DELAY)
             ),
+            **saved_ocr_options(cleaned),
+            **saved_match_options(cleaned),
         }
 
     def _reset_source_seq(self) -> None:
@@ -617,12 +745,22 @@ class HisenseE7NOptionsFlow(OptionsFlowWithReload):
         interval = (
             parse_interval(source.get(ATTR_INTERVAL)) if source else DEFAULT_INTERVAL
         )
+        keyword = ""
+        if source:
+            raw = ocr_keyword_raw(source)
+            if isinstance(raw, list):
+                keyword = ", ".join(
+                    part for part in (str(item).strip() for item in raw) if part
+                )
+            elif isinstance(raw, str):
+                keyword = raw.strip()
         name_field = TextSelector(TextSelectorConfig(type="text"))
         schema: dict[Any, Any] = {}
         if name:
             schema[vol.Required(ATTR_NAME, default=name)] = name_field
         else:
             schema[vol.Required(ATTR_NAME)] = name_field
+        schema[vol.Optional(ATTR_OCR_KEYWORD, default=keyword)] = name_field
         schema[vol.Required(ATTR_HIDDEN, default=hidden)] = BooleanSelector()
         schema[vol.Required(ATTR_INTERVAL, default=interval)] = NumberSelector(
             NumberSelectorConfig(
@@ -638,10 +776,12 @@ class HisenseE7NOptionsFlow(OptionsFlowWithReload):
         return vol.Schema(schema)
 
     def _store_source_meta(self, user_input: dict[str, Any]) -> None:
+        keywords = parse_ocr_keywords(user_input.get(ATTR_OCR_KEYWORD))
         self._source_meta = {
             ATTR_NAME: normalize_name(user_input.get(ATTR_NAME)),
             ATTR_HIDDEN: bool(user_input.get(ATTR_HIDDEN)),
             ATTR_INTERVAL: parse_interval(user_input.get(ATTR_INTERVAL)),
+            ATTR_OCR_KEYWORD: ", ".join(keywords),
         }
 
     def _source_meta_errors(self, user_input: dict[str, Any]) -> dict[str, str]:
@@ -717,6 +857,7 @@ class HisenseE7NOptionsFlow(OptionsFlowWithReload):
             hidden=bool(meta[ATTR_HIDDEN]),
             buttons=list(self._seq_actions),
             interval=parse_interval(meta[ATTR_INTERVAL]),
+            ocr_keyword=meta.get(ATTR_OCR_KEYWORD),
         )
         if self._edit_index is None:
             self._data[CONF_CUSTOM_SOURCES].append(preview)
@@ -735,9 +876,12 @@ class HisenseE7NOptionsFlow(OptionsFlowWithReload):
         self._reset_source_seq()
         return self.async_show_menu(
             step_id="init",
-            menu_options=["connection", "power_on", "volume", "sources", "account", "save"],
+            menu_options=self._init_menu_options(),
             description_placeholders=self._menu_placeholders(),
         )
+
+    def _init_menu_options(self) -> dict[str, str]:
+        return _labeled_options_menu(self.hass)
 
     async def async_step_save(
         self, user_input: dict[str, Any] | None = None
@@ -751,11 +895,130 @@ class HisenseE7NOptionsFlow(OptionsFlowWithReload):
         if errors:
             return self.async_show_menu(
                 step_id="init",
-                menu_options=["connection", "power_on", "volume", "sources", "account", "save"],
+                menu_options=self._init_menu_options(),
                 description_placeholders=self._menu_placeholders(),
             )
         self._persist_aijia_entry_data()
         return self.async_create_entry(title="", data=payload)
+
+    async def async_step_ocr(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        self._ensure_draft()
+        errors: dict[str, str] = {}
+        current_url = self._data.get(CONF_OCR_URL)
+        current_url_s = current_url if isinstance(current_url, str) else ""
+        delay = parse_ocr_delay(self._data.get(CONF_OCR_DELAY), DEFAULT_OCR_DELAY)
+        power_delay = parse_ocr_delay(
+            self._data.get(CONF_OCR_POWER_ON_DELAY), DEFAULT_OCR_POWER_ON_DELAY
+        )
+        if user_input is not None:
+            if self._wants_back(user_input):
+                return await self.async_step_init()
+            try:
+                url = normalize_ocr_url(user_input.get(CONF_OCR_URL))
+            except ValueError:
+                errors[CONF_OCR_URL] = "ocr_url_invalid"
+                current_url_s = (
+                    user_input.get(CONF_OCR_URL)
+                    if isinstance(user_input.get(CONF_OCR_URL), str)
+                    else current_url_s
+                )
+            else:
+                self._data[CONF_OCR_URL] = url
+                self._data[CONF_OCR_DELAY] = parse_ocr_delay(
+                    user_input.get(CONF_OCR_DELAY), DEFAULT_OCR_DELAY
+                )
+                self._data[CONF_OCR_POWER_ON_DELAY] = parse_ocr_delay(
+                    user_input.get(CONF_OCR_POWER_ON_DELAY),
+                    DEFAULT_OCR_POWER_ON_DELAY,
+                )
+                return await self.async_step_init()
+        delay_field = NumberSelector(
+            NumberSelectorConfig(
+                min=0,
+                max=MAX_OCR_DELAY,
+                step=0.1,
+                mode=NumberSelectorMode.BOX,
+                unit_of_measurement="s",
+            )
+        )
+        schema: dict[Any, Any] = {
+            vol.Optional(CONF_OCR_URL, default=current_url_s): TextSelector(
+                TextSelectorConfig(type="text")
+            ),
+            vol.Required(CONF_OCR_DELAY, default=delay): delay_field,
+            vol.Required(CONF_OCR_POWER_ON_DELAY, default=power_delay): delay_field,
+        }
+        return self._show_form("ocr", schema, errors=errors)
+
+    async def async_step_mute(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        return await self.async_step_mute_match(user_input)
+
+    async def async_step_mute_match(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        self._ensure_draft()
+        errors: dict[str, str] = {}
+        current_url = self._data.get(CONF_MATCH_URL)
+        current_url_s = current_url if isinstance(current_url, str) else ""
+        template = normalize_match_template(self._data.get(CONF_MATCH_TEMPLATE))
+        threshold = parse_match_threshold(
+            self._data.get(CONF_MATCH_THRESHOLD), DEFAULT_MATCH_THRESHOLD
+        )
+        delay = parse_match_delay(self._data.get(CONF_MATCH_DELAY), DEFAULT_MATCH_DELAY)
+        if user_input is not None:
+            if self._wants_back(user_input):
+                return await self.async_step_init()
+            try:
+                url = normalize_match_url(user_input.get(CONF_MATCH_URL))
+            except ValueError:
+                errors[CONF_MATCH_URL] = "match_url_invalid"
+                current_url_s = (
+                    user_input.get(CONF_MATCH_URL)
+                    if isinstance(user_input.get(CONF_MATCH_URL), str)
+                    else current_url_s
+                )
+            else:
+                self._data[CONF_MATCH_URL] = url
+                self._data[CONF_MATCH_TEMPLATE] = normalize_match_template(
+                    user_input.get(CONF_MATCH_TEMPLATE)
+                )
+                self._data[CONF_MATCH_THRESHOLD] = parse_match_threshold(
+                    user_input.get(CONF_MATCH_THRESHOLD), DEFAULT_MATCH_THRESHOLD
+                )
+                self._data[CONF_MATCH_DELAY] = parse_match_delay(
+                    user_input.get(CONF_MATCH_DELAY), DEFAULT_MATCH_DELAY
+                )
+                return await self.async_step_init()
+        schema: dict[Any, Any] = {
+            vol.Optional(CONF_MATCH_URL, default=current_url_s): TextSelector(
+                TextSelectorConfig(type="text")
+            ),
+            vol.Required(CONF_MATCH_TEMPLATE, default=template): TextSelector(
+                TextSelectorConfig(type="text")
+            ),
+            vol.Required(CONF_MATCH_THRESHOLD, default=threshold): NumberSelector(
+                NumberSelectorConfig(
+                    min=0,
+                    max=1,
+                    step=0.01,
+                    mode=NumberSelectorMode.BOX,
+                )
+            ),
+            vol.Required(CONF_MATCH_DELAY, default=delay): NumberSelector(
+                NumberSelectorConfig(
+                    min=0,
+                    max=MAX_MATCH_DELAY,
+                    step=0.1,
+                    mode=NumberSelectorMode.BOX,
+                    unit_of_measurement="s",
+                )
+            ),
+        }
+        return self._show_form("mute_match", schema, errors=errors)
 
     def _persist_aijia_entry_data(self) -> None:
         entry = self._entry()
@@ -1042,6 +1305,9 @@ class HisenseE7NOptionsFlow(OptionsFlowWithReload):
             ATTR_NAME: normalize_name(user_input.get(ATTR_NAME)),
             ATTR_HIDDEN: bool(user_input.get(ATTR_HIDDEN)),
             ATTR_INTERVAL: parse_interval(user_input.get(ATTR_INTERVAL)),
+            ATTR_OCR_KEYWORD: ", ".join(
+                parse_ocr_keywords(user_input.get(ATTR_OCR_KEYWORD))
+            ),
         }
         errors = self._source_meta_errors(user_input)
         if errors:
@@ -1104,6 +1370,9 @@ class HisenseE7NOptionsFlow(OptionsFlowWithReload):
             ATTR_NAME: normalize_name(user_input.get(ATTR_NAME)),
             ATTR_HIDDEN: bool(user_input.get(ATTR_HIDDEN)),
             ATTR_INTERVAL: parse_interval(user_input.get(ATTR_INTERVAL)),
+            ATTR_OCR_KEYWORD: ", ".join(
+                parse_ocr_keywords(user_input.get(ATTR_OCR_KEYWORD))
+            ),
             ATTR_BUTTONS: existing_buttons,
         }
         errors = self._source_meta_errors(user_input)

@@ -84,5 +84,20 @@ def proto_custom_sources(proto_keys):
 
 
 @pytest.fixture(scope="session")
+def proto_ocr():
+    return load_proto("ocr")
+
+
+@pytest.fixture(scope="session")
+def proto_volume_ocr():
+    return load_proto("volume_ocr")
+
+
+@pytest.fixture(scope="session")
+def proto_mute_match():
+    return load_proto("mute_match")
+
+
+@pytest.fixture(scope="session")
 def proto_ble(proto_keys):
     return load_proto("ble_hid")

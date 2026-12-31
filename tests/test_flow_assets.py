@@ -18,9 +18,20 @@ _FORM_STEPS = (
     "source_seq_repeat",
     "source_delete",
     "source_reorder",
+    "ocr",
+    "mute_match",
     "account",
 )
-_INIT_MENU = ("connection", "power_on", "volume", "sources", "account", "save")
+_INIT_MENU = (
+    "connection",
+    "power_on",
+    "volume",
+    "sources",
+    "ocr",
+    "mute_match",
+    "account",
+    "save",
+)
 _SOURCE_MENU = (
     "source_add",
     "source_edit",
@@ -56,6 +67,11 @@ def test_zh_uses_button_entity_name() -> None:
     assert hidden == "从输入源列表中隐藏"
     assert zh["options"]["step"]["init"]["menu_options"]["volume"] == "音量按钮"
     assert zh["options"]["step"]["init"]["menu_options"]["account"] == "爱家账号"
+    assert zh["options"]["step"]["init"]["menu_options"]["ocr"] == "输入源识别"
+    assert zh["options"]["step"]["init"]["menu_options"]["mute_match"] == "静音识别"
+    assert zh["options"]["step"]["ocr"]["data"]["ocr_url"] == "RapidOCR API 地址"
+    assert zh["options"]["step"]["mute_match"]["data"]["match_url"] == "OpenCV 匹配地址"
+    assert zh["options"]["step"]["source_add"]["data"]["识别关键字"] == "识别关键字"
     assert zh["options"]["step"]["init"]["description"].startswith("爱家：{aijia}")
     assert "爱家：{aijia}" in zh["options"]["step"]["account"]["description"]
     assert zh["config"]["step"]["account"]["data"]["aijia_password"] == "密码"
@@ -100,6 +116,8 @@ def test_footer_script_posts_go_back_and_hides_menu_rows() -> None:
     assert 'step.step_id === "sources"' in script
     assert "dialog-data-entry-flow" in script
     assert 'back: "返回"' in script
+    assert "mute_match: \"静音识别\"" in script
+    assert "fillEmptyMenuLabels" in script
     assert "secondaryAction" in script
     assert "primaryAction" in script
     assert "space-between" in script
@@ -141,11 +159,13 @@ def test_remote_entity_matches_tcl_unnamed_device() -> None:
     assert "_attr_entity_picture" not in text
     assert "_attr_device_class" not in text
     assert "mdi:remote" not in text
+    assert "PARALLEL_UPDATES = 1" in text
+    assert "Confirm" in text or "Sony IRCC" in text
 
 
-def test_version_is_1_25_11() -> None:
+def test_version_is_1_29_0() -> None:
     manifest = _load("manifest.json")
-    assert manifest["version"] == "1.25.11"
+    assert manifest["version"] == "1.29.0"
     assert not (_ROOT / "www").exists()
     assert not (_ROOT / "select.py").exists()
 
@@ -171,18 +191,53 @@ def test_translation_placeholders_match() -> None:
         assert en_ph == zh_ph, f"Placeholder mismatch at {key}: {en_ph} != {zh_ph}"
 
 
+def test_media_player_matches_sony_braviatv() -> None:
+    text = (_ROOT / "media_player.py").read_text(encoding="utf-8")
+    assert "_attr_name = None" in text
+    assert "_attr_icon" not in text
+    assert "_attr_translation_key" not in text
+    assert "PARALLEL_UPDATES = 1" in text
+    assert "async def async_media_play_pause" in text
+    assert "MediaPlayerState.ON" in text
+    assert "MediaPlayerState.PLAYING" not in text
+    assert "MediaPlayerState.PAUSED" not in text
+    base = text.split("_BASE_SUPPORT = (", 1)[1].split(")", 1)[0]
+    assert "MediaPlayerEntityFeature.VOLUME_SET" not in base
+    assert "MediaPlayerEntityFeature.SELECT_SOUND_MODE" in base
+    assert "async def async_set_volume_level" in text
+    assert "async def async_select_sound_mode" in text
+    assert 'title="Applications"' in text
+    hub = (_ROOT / "hub.py").read_text(encoding="utf-8")
+    step = hub.split("async def async_volume_step", 1)[1].split(
+        "async def async_set_speaker_volume", 1
+    )[0]
+    assert "async_send_key" in step
+    assert "_async_press_volume_backup" in step
+    assert "volume_up_button if delta" not in step
+    assert "current_app, names" not in text
+    hub = (_ROOT / "hub.py").read_text(encoding="utf-8")
+    visible = hub.split("def visible_source_names", 1)[1].split("def configure_power_on", 1)[0]
+    assert "app_choice_names" not in visible
+    assert "self.tv.apps" not in visible
+
+
 def test_browse_media_is_always_advertised() -> None:
     text = (_ROOT / "media_player.py").read_text(encoding="utf-8")
     base = text.split("_BASE_SUPPORT = (", 1)[1].split(")", 1)[0]
     assert "MediaPlayerEntityFeature.BROWSE_MEDIA" in base
-    features = text.split("def supported_features", 1)[1].split("def state", 1)[0]
-    assert "hub.tv.apps" not in features
+    assert "def supported_features" in text
+    assert "MediaPlayerEntityFeature.VOLUME_SET" in text
+    assert "MediaPlayerEntityFeature.SELECT_SOURCE" in text.split("_BASE_SUPPORT = (", 1)[1].split(")", 1)[0]
+    assert "EVENT_HOMEKIT_TV_REMOTE_KEY_PRESSED" in text
+    assert "resolve_reported_source" in text
     placeholder = text.split("def _apps_placeholder", 1)[1].split("def _app_item", 1)[0]
     assert "MediaClass.DIRECTORY" in placeholder
     assert "MediaType.APPS" in placeholder
     assert "can_play=True" not in placeholder
     assert "apps-refresh" in placeholder
     flow = (_ROOT / "config_flow.py").read_text(encoding="utf-8")
+    assert "async def async_step_mute_match" in flow
+    assert "_labeled_options_menu" in flow
     assert "async def _async_commit_aijia_session" in flow
     assert "aijia_status_text" in flow
     assert "default_launch_apps" in text
