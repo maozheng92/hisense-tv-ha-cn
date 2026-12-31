@@ -1,11 +1,13 @@
 """TV media player for Hisense E7N Pro.
 
-HDMI/custom macros on source_list. 爱家 我的应用 is a cloud column; the
-media browser is always advertised so more-info keeps 「浏览媒体」.
-VOLUME_SET is never advertised.
+Layout follows official Sony Bravia ``braviatv``: unnamed TV entity,
+``PARALLEL_UPDATES = 1``, ON/OFF state, static feature flags, ``source``
+always a ``source_list`` title, and apps opened from the media browser
+rather than the input list. VOLUME_SET stays off: this TV only has +/-.
 
-``source`` is always a title from ``source_list`` (Sony Bravia / HomeKit).
-iOS Control Center Remote keys arrive as ``homekit_tv_remote_key_pressed``.
+爱家 我的应用 is a cloud column; the media browser is always advertised
+so more-info keeps 「浏览媒体」. iOS Control Center Remote keys arrive as
+``homekit_tv_remote_key_pressed``.
 """
 
 from __future__ import annotations
@@ -25,7 +27,7 @@ from homeassistant.components.media_player import (
     MediaType,
 )
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import Event, HomeAssistant
+from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import entity_platform
@@ -66,23 +68,25 @@ from .keys import (
 )
 
 _LOGGER = logging.getLogger(__name__)
-_HINT_MEDIA_IDS = frozenset({"", "apps", "aijia-login", "apps-hint", "apps-refresh"})
+_HINT_MEDIA_IDS = frozenset({"apps", "aijia-login", "apps-hint", "apps-refresh"})
+
+PARALLEL_UPDATES = 1
 
 # No VOLUME_SET: +/- uses MQTT sendkey KEY_VOLUME* + LAN remoter (eARC).
-# VOLUME_STEP only — never a HA slider.
+# VOLUME_STEP only — never a HA slider. Otherwise the same mask as braviatv.
 _BASE_SUPPORT = (
-    MediaPlayerEntityFeature.TURN_ON
-    | MediaPlayerEntityFeature.TURN_OFF
-    | MediaPlayerEntityFeature.VOLUME_MUTE
+    MediaPlayerEntityFeature.PAUSE
     | MediaPlayerEntityFeature.VOLUME_STEP
-    | MediaPlayerEntityFeature.PLAY
-    | MediaPlayerEntityFeature.PAUSE
-    | MediaPlayerEntityFeature.STOP
-    | MediaPlayerEntityFeature.NEXT_TRACK
+    | MediaPlayerEntityFeature.VOLUME_MUTE
     | MediaPlayerEntityFeature.PREVIOUS_TRACK
+    | MediaPlayerEntityFeature.NEXT_TRACK
+    | MediaPlayerEntityFeature.TURN_ON
+    | MediaPlayerEntityFeature.TURN_OFF
+    | MediaPlayerEntityFeature.SELECT_SOURCE
+    | MediaPlayerEntityFeature.PLAY
+    | MediaPlayerEntityFeature.STOP
     | MediaPlayerEntityFeature.PLAY_MEDIA
     | MediaPlayerEntityFeature.BROWSE_MEDIA
-    | MediaPlayerEntityFeature.SELECT_SOURCE
 )
 
 
@@ -110,12 +114,12 @@ async def async_setup_entry(
 
 
 class HisenseTvMediaPlayer(HisenseTvEntity, RestoreEntity, MediaPlayerEntity):
-    """One E7N Pro as a Home Assistant TV."""
+    """One E7N Pro as a Home Assistant TV, matching official braviatv."""
 
     _attr_device_class = MediaPlayerDeviceClass.TV
     _attr_name = None
-    _attr_icon = "mdi:television"
-    _attr_translation_key = "tv"
+    _attr_source: str | None = None
+    _attr_source_list: list[str] | None = None
     # Static flags: HomeKit rebuilds the TV accessory whenever
     # supported_features or source_list changes. Same mask as braviatv
     # minus VOLUME_SET (this TV only has volume +/-).
@@ -124,6 +128,7 @@ class HisenseTvMediaPlayer(HisenseTvEntity, RestoreEntity, MediaPlayerEntity):
     def __init__(self, hub: HisenseTvHub, entry: ConfigEntry) -> None:
         super().__init__(hub, entry)
         self._attr_unique_id = f"{entry.entry_id}_media_player"
+        self._apply_hub_source()
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
@@ -133,6 +138,7 @@ class HisenseTvMediaPlayer(HisenseTvEntity, RestoreEntity, MediaPlayerEntity):
             restored = last.attributes.get("source")
             if isinstance(restored, str) and restored.strip():
                 self.hub.selected_source = restored.strip()
+        self._apply_hub_source()
         self.async_on_remove(
             self.hass.bus.async_listen(
                 EVENT_HOMEKIT_TV_REMOTE_KEY_PRESSED,
@@ -140,16 +146,29 @@ class HisenseTvMediaPlayer(HisenseTvEntity, RestoreEntity, MediaPlayerEntity):
             )
         )
 
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        self._apply_hub_source()
+        super()._handle_coordinator_update()
+
+    def _apply_hub_source(self) -> None:
+        # Sony Bravia: source is always a title from source_list. HomeKit TV
+        # only moves Active Identifier when attributes.source is in source_list.
+        # Replace the list only when the names change so HomeKit does not rebuild.
+        names = list(self.hub.visible_source_names)
+        cached = names or None
+        if self._attr_source_list != cached:
+            self._attr_source_list = cached
+        lookup = names
+        self._attr_source = resolve_reported_source(
+            self.hub.selected_source, lookup
+        ) or resolve_reported_source(self.hub.tv.source_name, lookup)
+
     @property
     def state(self) -> MediaPlayerState:
         tv = self.hub.tv
         if not tv.available or not tv.power_on:
             return MediaPlayerState.OFF
-        kind = (tv.statetype or "").lower()
-        if "pause" in kind:
-            return MediaPlayerState.PAUSED
-        if kind in {"app", "video", "livetv", "play"}:
-            return MediaPlayerState.PLAYING
         return MediaPlayerState.ON
 
     @property
@@ -169,25 +188,58 @@ class HisenseTvMediaPlayer(HisenseTvEntity, RestoreEntity, MediaPlayerEntity):
 
     @property
     def media_title(self) -> str | None:
-        return self.hub.tv.current_app or self.source
+        if self.state != MediaPlayerState.ON:
+            return None
+        tv = self.hub.tv
+        kind = (tv.statetype or "").lower()
+        if kind == "livetv":
+            return tv.source_name or "TV"
+        if kind == "app" or tv.current_app:
+            return tv.current_app or self.hub.last_app or "Smart TV"
+        return self.source
+
+    @property
+    def media_channel(self) -> str | None:
+        if self.state != MediaPlayerState.ON:
+            return None
+        if (self.hub.tv.statetype or "").lower() != "livetv":
+            return None
+        return self.hub.tv.source_name or "TV"
+
+    @property
+    def media_content_id(self) -> str | None:
+        if self.state != MediaPlayerState.ON:
+            return None
+        tv = self.hub.tv
+        kind = (tv.statetype or "").lower()
+        if kind == "livetv":
+            return tv.source_id or tv.source_name
+        if kind == "app" or tv.current_app:
+            app = resolve_app(tv.apps, tv.current_app or "")
+            if app is not None:
+                return app_media_id(app) or tv.current_app
+            return tv.current_app or self.hub.last_app
+        return None
+
+    @property
+    def media_content_type(self) -> MediaType | None:
+        if self.state != MediaPlayerState.ON:
+            return None
+        tv = self.hub.tv
+        kind = (tv.statetype or "").lower()
+        if kind == "livetv":
+            return MediaType.CHANNEL
+        if kind == "app" or tv.current_app:
+            return MediaType.APP
+        return None
 
     @property
     def source(self) -> str | None:
-        # Sony Bravia: source is always a title from source_list. HomeKit TV
-        # only moves Active Identifier when attributes.source is in source_list.
-        names = list(self.source_list or [])
-        selected = resolve_reported_source(self.hub.selected_source, names)
-        if selected:
-            return selected
-        mqtt = resolve_reported_source(self.hub.tv.source_name, names)
-        if mqtt:
-            return mqtt
-        return resolve_reported_source(self.hub.tv.current_app, names)
+        return self._attr_source
 
     @property
     def source_list(self) -> list[str] | None:
-        names = self.hub.visible_source_names
-        return names or None
+        return self._attr_source_list
 
     async def async_turn_on(self) -> None:
         await self.hub.async_turn_on()
@@ -210,24 +262,29 @@ class HisenseTvMediaPlayer(HisenseTvEntity, RestoreEntity, MediaPlayerEntity):
         self.async_write_ha_state()
 
     async def async_media_play(self) -> None:
-        with tv_errors():
-            await self.hub.client.async_send_key(KEY_PLAY)
+        await self._async_send_media_key(KEY_PLAY)
 
     async def async_media_pause(self) -> None:
-        with tv_errors():
-            await self.hub.client.async_send_key(KEY_PAUSE)
+        await self._async_send_media_key(KEY_PAUSE)
+
+    async def async_media_play_pause(self) -> None:
+        """Toggle play/pause. Sony Bravia sends pause; this TV has separate keys."""
+        kind = (self.hub.tv.statetype or "").lower()
+        key = KEY_PLAY if "pause" in kind else KEY_PAUSE
+        await self._async_send_media_key(key)
 
     async def async_media_stop(self) -> None:
-        with tv_errors():
-            await self.hub.client.async_send_key(KEY_STOP)
+        await self._async_send_media_key(KEY_STOP)
 
     async def async_media_next_track(self) -> None:
-        with tv_errors():
-            await self.hub.client.async_send_key(KEY_CHANNELUP)
+        await self._async_send_media_key(KEY_CHANNELUP)
 
     async def async_media_previous_track(self) -> None:
+        await self._async_send_media_key(KEY_CHANNELDOWN)
+
+    async def _async_send_media_key(self, key: str) -> None:
         with tv_errors():
-            await self.hub.client.async_send_key(KEY_CHANNELDOWN)
+            await self.hub.async_send_key(key)
 
     async def _async_homekit_tv_remote_key(self, event: Event) -> None:
         """Map iOS Control Center Remote D-pad keys onto VIDAA KEY_* codes."""
@@ -270,7 +327,7 @@ class HisenseTvMediaPlayer(HisenseTvEntity, RestoreEntity, MediaPlayerEntity):
                 f"Unsupported media type {media_type!r}; use app"
             )
         await self._async_ensure_cloud_apps(force=media_id in _HINT_MEDIA_IDS)
-        if media_id in _HINT_MEDIA_IDS:
+        if media_id in _HINT_MEDIA_IDS or media_id in ("", None):
             if self.hub.tv.apps:
                 return
             raise ServiceValidationError(_apps_empty_message(self.hub))
@@ -282,7 +339,7 @@ class HisenseTvMediaPlayer(HisenseTvEntity, RestoreEntity, MediaPlayerEntity):
             app = resolve_app(default_launch_apps(), media_id)
         if app is None:
             raise ServiceValidationError(
-                f"Unknown app {media_id!r}; open 我的应用 on this media player"
+                f"Unknown app {media_id!r}; open Applications on this media player"
             )
         with tv_errors():
             await self.hub.async_launch_resolved_app(app)
@@ -292,42 +349,73 @@ class HisenseTvMediaPlayer(HisenseTvEntity, RestoreEntity, MediaPlayerEntity):
         media_content_type: str | None = None,
         media_content_id: str | None = None,
     ) -> BrowseMedia:
+        if not media_content_id:
+            await self._async_ensure_cloud_apps()
+            return await self._async_browse_root()
         if (
-            (media_content_type is None and media_content_id is None)
-            or media_content_id in _HINT_MEDIA_IDS
+            media_content_id in _HINT_MEDIA_IDS
+            or media_content_id == "apps"
             or media_content_type in (MediaType.APPS, "apps")
         ):
-            apps = list(self.hub.tv.apps)
-            if not apps:
-                await self._async_ensure_cloud_apps(
-                    force=media_content_id in ("apps-refresh", "aijia-login")
-                )
-                apps = list(self.hub.tv.apps)
-            children = [_app_item(app) for app in apps]
-            if not children:
-                children = [_app_item(app) for app in default_launch_apps()]
-            if children:
-                return BrowseMedia(
-                    title="我的应用",
-                    media_class=MediaClass.APP,
-                    media_content_id="apps",
-                    media_content_type=MediaType.APPS,
-                    can_play=False,
-                    can_expand=True,
-                    children=children,
-                    children_media_class=MediaClass.APP,
-                )
+            return await self._async_browse_apps(
+                expanded=True,
+                force=media_content_id in ("apps-refresh", "aijia-login"),
+            )
+        raise BrowseError("Media not found")
+
+    async def _async_browse_root(self) -> BrowseMedia:
+        """Sony Bravia root: a directory whose first child is Applications."""
+        return BrowseMedia(
+            title=self.hub.device_name or "Hisense TV",
+            media_class=MediaClass.DIRECTORY,
+            media_content_id="",
+            media_content_type="",
+            can_play=False,
+            can_expand=True,
+            children=[await self._async_browse_apps(expanded=False)],
+        )
+
+    async def _async_browse_apps(
+        self, *, expanded: bool, force: bool = False
+    ) -> BrowseMedia:
+        if not expanded:
             return BrowseMedia(
-                title="我的应用",
+                title="Applications",
                 media_class=MediaClass.DIRECTORY,
                 media_content_id="apps",
                 media_content_type=MediaType.APPS,
                 can_play=False,
                 can_expand=True,
-                children=[_apps_placeholder(self.hub.aijia_logged_in)],
-                children_media_class=MediaClass.DIRECTORY,
+                children_media_class=MediaClass.APP,
             )
-        raise BrowseError("Media not found")
+        apps = list(self.hub.tv.apps)
+        if not apps:
+            await self._async_ensure_cloud_apps(force=force)
+            apps = list(self.hub.tv.apps)
+        children = [_app_item(app) for app in apps]
+        if not children:
+            children = [_app_item(app) for app in default_launch_apps()]
+        if children:
+            return BrowseMedia(
+                title="Applications",
+                media_class=MediaClass.APP,
+                media_content_id="apps",
+                media_content_type=MediaType.APPS,
+                can_play=False,
+                can_expand=True,
+                children=children,
+                children_media_class=MediaClass.APP,
+            )
+        return BrowseMedia(
+            title="Applications",
+            media_class=MediaClass.DIRECTORY,
+            media_content_id="apps",
+            media_content_type=MediaType.APPS,
+            can_play=False,
+            can_expand=True,
+            children=[_apps_placeholder(self.hub.aijia_logged_in)],
+            children_media_class=MediaClass.DIRECTORY,
+        )
 
     async def _async_ensure_cloud_apps(self, force: bool = False) -> None:
         self.hub.sync_aijia_from_entry()

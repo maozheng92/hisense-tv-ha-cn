@@ -26,7 +26,7 @@ from .aijia_account import (
     async_fetch_apps,
     tokens_from_entry,
 )
-from .apps import app_choice_name, app_choice_names, resolve_app
+from .apps import app_choice_name, resolve_app
 from .const import (
     CONF_ACCESS_TOKEN,
     CONF_CONTROL_USERNAME,
@@ -177,10 +177,6 @@ class HisenseTvHub(DataUpdateCoordinator[TvState]):
             if name and str(name) not in seen:
                 names.append(str(name))
                 seen.add(str(name))
-        for name in app_choice_names(self.tv.apps):
-            if name not in seen:
-                names.append(name)
-                seen.add(name)
         return names
 
     def configure_power_on(
@@ -660,11 +656,13 @@ class HisenseTvHub(DataUpdateCoordinator[TvState]):
         self.async_set_updated_data(self.client.state)
 
     def _sync_selected_source_from_tv(self, state: TvState) -> None:
-        """Map MQTT sourcename / current app onto source_list when OCR is idle."""
+        """Map MQTT sourcename onto source_list when OCR is idle.
+
+        Apps stay off source_list (official Sony Bravia). A running app must
+        not replace the last HDMI / custom input name.
+        """
         names = self.visible_source_names
-        mapped = resolve_reported_source(state.source_name, names) or resolve_reported_source(
-            state.current_app, names
-        )
+        mapped = resolve_reported_source(state.source_name, names)
         if mapped:
             self.selected_source = mapped
 

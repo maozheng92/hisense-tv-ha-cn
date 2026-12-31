@@ -163,9 +163,9 @@ def test_remote_entity_matches_tcl_unnamed_device() -> None:
     assert "Confirm" in text or "Sony IRCC" in text
 
 
-def test_version_is_1_27_1() -> None:
+def test_version_is_1_28_0() -> None:
     manifest = _load("manifest.json")
-    assert manifest["version"] == "1.27.1"
+    assert manifest["version"] == "1.28.0"
     assert not (_ROOT / "www").exists()
     assert not (_ROOT / "select.py").exists()
 
@@ -189,6 +189,26 @@ def test_translation_placeholders_match() -> None:
         en_ph = set(re.findall(r"\{([^}]+)\}", en[key]))
         zh_ph = set(re.findall(r"\{([^}]+)\}", zh[key]))
         assert en_ph == zh_ph, f"Placeholder mismatch at {key}: {en_ph} != {zh_ph}"
+
+
+def test_media_player_matches_sony_braviatv() -> None:
+    text = (_ROOT / "media_player.py").read_text(encoding="utf-8")
+    assert "_attr_name = None" in text
+    assert "_attr_icon" not in text
+    assert "_attr_translation_key" not in text
+    assert "PARALLEL_UPDATES = 1" in text
+    assert "async def async_media_play_pause" in text
+    assert "MediaPlayerState.ON" in text
+    assert "MediaPlayerState.PLAYING" not in text
+    assert "MediaPlayerState.PAUSED" not in text
+    base = text.split("_BASE_SUPPORT = (", 1)[1].split(")", 1)[0]
+    assert "MediaPlayerEntityFeature.VOLUME_SET" not in base
+    assert 'title="Applications"' in text
+    assert "current_app, names" not in text
+    hub = (_ROOT / "hub.py").read_text(encoding="utf-8")
+    visible = hub.split("def visible_source_names", 1)[1].split("def configure_power_on", 1)[0]
+    assert "app_choice_names" not in visible
+    assert "self.tv.apps" not in visible
 
 
 def test_browse_media_is_always_advertised() -> None:
