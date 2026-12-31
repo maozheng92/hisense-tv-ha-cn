@@ -301,12 +301,14 @@
       },
       "source_seq_pick": {
         "title": "Choose presses",
-        "description": "Using {kind}. Current sequence: {sequence}\nPick items in the order they should be sent. Next you will set how many times each one is pressed.",
+        "description": "Using {kind}. Current sequence: {sequence}\nPick items in order (each item once per group; turn on Add another group on the next screen for non-adjacent repeats), or type the full sequence directly below (e.g. down, right, down).",
         "data": {
-          "actions": "Items"
+          "actions": "Items",
+          "sequence_text": "Ordered sequence (allows repeats, e.g. down, right, down)"
         },
         "data_description": {
-          "actions": "Drag to reorder. Each item is listed once; repeats are set on the next screen."
+          "actions": "Drag to reorder. Each item is listed once; repeats are set on the next screen.",
+          "sequence_text": "Optional. Enter keys or button.* entity IDs in exact order separated by commas or spaces (supports Chinese/English key names and *N repeats such as down*2, right, down). When filled, this sequence is saved directly."
         },
         "submit": "Submit"
       },

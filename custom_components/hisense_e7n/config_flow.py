@@ -110,6 +110,7 @@ from .custom_sources import (
     ATTR_INTERVAL,
     ATTR_NAME,
     ATTR_OCR_KEYWORD,
+    ATTR_SEQUENCE_TEXT,
     DEFAULT_INTERVAL,
     KIND_BUTTON,
     KIND_KEY,
@@ -121,12 +122,15 @@ from .custom_sources import (
     expand_source_steps,
     find_custom_source,
     find_source_index,
+    format_sequence_text,
+    has_non_adjacent_repeats,
     name_in_use,
     normalize_name,
     parse_button_ids,
     parse_interval,
     ocr_keyword_raw,
     parse_ocr_keywords,
+    parse_ordered_sequence_text,
     parse_repeat,
     sequence_kind,
     source_actions,
@@ -872,9 +876,20 @@ class HisenseE7NOptionsFlow(OptionsFlowWithReload):
         if self._seq_actions or self._seq_kind is None:
             return []
         original = self._source_original_buttons
+        if has_non_adjacent_repeats(original):
+            return []
         if sequence_kind(original) == self._seq_kind:
             return unique_actions_of_kind(original, self._seq_kind)
         return []
+
+    def _sequence_text_default(self) -> str:
+        if self._seq_actions or self._seq_picked:
+            return ""
+        original = self._source_original_buttons
+        if not original or not has_non_adjacent_repeats(original):
+            return ""
+        lang = str(getattr(getattr(self.hass, "config", None), "language", "") or "")
+        return format_sequence_text(original, chinese=lang.casefold().startswith("zh"))
 
     def _count_defaults(self, picked: list[str]) -> dict[str, int]:
         defaults: dict[str, int] = {}
@@ -1650,20 +1665,37 @@ class HisenseE7NOptionsFlow(OptionsFlowWithReload):
         if self._seq_kind not in (KIND_KEY, KIND_BUTTON) or not self._source_meta:
             return await self.async_step_source_seq_kind()
         errors: dict[str, str] = {}
+        raw_text_default = self._sequence_text_default()
         if user_input is not None:
             if self._wants_back(user_input):
                 return await self.async_step_source_seq_kind()
-            raw = user_input.get(ATTR_ACTIONS)
-            unknown = unknown_source_actions(raw)
-            picked = unique_actions_of_kind(raw, self._seq_kind)
-            if unknown:
-                errors[ATTR_ACTIONS] = "unknown_action"
-            elif not picked:
-                errors[ATTR_ACTIONS] = "pick_required"
+            raw_text = str(user_input.get(ATTR_SEQUENCE_TEXT) or "").strip()
+            if raw_text:
+                parsed, unknown_text = parse_ordered_sequence_text(raw_text)
+                if unknown_text:
+                    errors[ATTR_SEQUENCE_TEXT] = "unknown_action"
+                    raw_text_default = raw_text
+                elif not parsed:
+                    errors[ATTR_SEQUENCE_TEXT] = "pick_required"
+                    raw_text_default = raw_text
+                else:
+                    self._seq_actions.extend(parsed)
+                    self._seq_picked = []
+                    self._seq_counts = {}
+                    self._seq_kind = None
+                    return await self._finish_source()
             else:
-                self._seq_picked = picked[:SOURCE_REPEAT_MAX]
-                self._seq_counts = self._count_defaults(self._seq_picked)
-                return await self.async_step_source_seq_repeat()
+                raw = user_input.get(ATTR_ACTIONS)
+                unknown = unknown_source_actions(raw)
+                picked = unique_actions_of_kind(raw, self._seq_kind)
+                if unknown:
+                    errors[ATTR_ACTIONS] = "unknown_action"
+                elif not picked:
+                    errors[ATTR_ACTIONS] = "pick_required"
+                else:
+                    self._seq_picked = picked[:SOURCE_REPEAT_MAX]
+                    self._seq_counts = self._count_defaults(self._seq_picked)
+                    return await self.async_step_source_seq_repeat()
         defaults = self._pick_defaults()
         if self._seq_kind == KIND_KEY:
             selector: Any = hisense_key_choice_selector(self.hass)
@@ -1671,7 +1703,12 @@ class HisenseE7NOptionsFlow(OptionsFlowWithReload):
             selector = button_choice_selector(self.hass, current=defaults)
         return self._show_form(
             "source_seq_pick",
-            {vol.Required(ATTR_ACTIONS, default=defaults): selector},
+            {
+                vol.Optional(ATTR_ACTIONS, default=defaults): selector,
+                vol.Optional(ATTR_SEQUENCE_TEXT, default=raw_text_default): TextSelector(
+                    TextSelectorConfig(type="text")
+                ),
+            },
             errors=errors,
             placeholders={
                 "kind": source_kind_label(self.hass, self._seq_kind),

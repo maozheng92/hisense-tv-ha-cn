@@ -379,3 +379,32 @@ def test_hub_source_macros_reconnect_and_fail_soft() -> None:
         / "entity.py"
     ).read_text(encoding="utf-8")
     assert "except RuntimeError as err" in entity
+
+
+def test_ordered_sequence_text_supports_non_adjacent_repeats(
+    proto_custom_sources,
+) -> None:
+    cs = proto_custom_sources
+    actions, unknown = cs.parse_ordered_sequence_text("下, 右, 下")
+    assert unknown == []
+    assert actions == ["down", "right", "down"]
+    assert cs.has_non_adjacent_repeats(actions) is True
+    assert cs.format_sequence_text(actions, chinese=True) == "下, 右, 下"
+
+    actions2, unknown2 = cs.parse_ordered_sequence_text("设置 → 下*2 → 右 → 下 → 确认")
+    assert unknown2 == []
+    assert actions2 == ["settings", "down", "down", "right", "down", "ok"]
+    assert cs.format_sequence_text(actions2, chinese=True) == "设置, 下×2, 右, 下, 确认"
+
+    actions3, unknown3 = cs.parse_ordered_sequence_text(
+        "button.audio_menu, right, button.audio_menu"
+    )
+    assert unknown3 == []
+    assert actions3 == ["button.audio_menu", "right", "button.audio_menu"]
+    assert cs.has_non_adjacent_repeats(actions3) is True
+
+    actions4, unknown4 = cs.parse_ordered_sequence_text("下, 无效按键, 右")
+    assert actions4 == ["down", "right"]
+    assert unknown4 == ["无效按键"]
+
+    assert cs.has_non_adjacent_repeats(["source", "right", "right", "ok"]) is False
