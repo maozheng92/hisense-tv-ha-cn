@@ -26,6 +26,9 @@ _SOURCE_NUM_RE = re.compile(r"hdmi\s*\d+", re.IGNORECASE)
 _LEVEL_RE = re.compile(r"(?<!\d)(\d{1,3})(?!\d)")
 
 VOLUME_OCR_DELAY = 1.0
+# Speaker-mode moves smaller than this send a fixed burst, then calibrate.
+SPEAKER_SMALL_DELTA = 3
+SPEAKER_SMALL_BURST = 3
 
 
 @dataclass(frozen=True)
@@ -85,6 +88,25 @@ def parse_volume_ocr(texts: list[str]) -> VolumeOcr:
         saw_level=saw_level,
         texts=cleaned,
     )
+
+
+def speaker_adjust_kind(delta: int) -> str:
+    """How a built-in speaker volume move should be sent.
+
+    ``burst``: the change is under 3, so send 3 keys and then calibrate.
+    ``exact``: the change is exactly 3, so send those 3 keys and calibrate.
+    ``probe``: the change is over 3, so send one key, read the level, then
+    send the rest and calibrate.
+    ``none``: already at the target.
+    """
+    steps = abs(int(delta))
+    if steps == 0:
+        return "none"
+    if steps < SPEAKER_SMALL_DELTA:
+        return "burst"
+    if steps == SPEAKER_SMALL_DELTA:
+        return "exact"
+    return "probe"
 
 
 def _speaker_level(texts: tuple[str, ...]) -> int | None:
