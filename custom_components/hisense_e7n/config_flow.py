@@ -68,6 +68,9 @@ from .const import (
     CONF_CLIENT_KEY,
     CONF_CLIENT_UUID,
     CONF_CUSTOM_SOURCES,
+    CONF_OCR_DELAY,
+    CONF_OCR_POWER_ON_DELAY,
+    CONF_OCR_URL,
     CONF_POWER_ON_BUTTON,
     CONF_POWER_ON_COMMAND,
     CONF_POWER_ON_DEVICE,
@@ -100,6 +103,7 @@ from .custom_sources import (
     ATTR_HIDDEN,
     ATTR_INTERVAL,
     ATTR_NAME,
+    ATTR_OCR_KEYWORD,
     DEFAULT_INTERVAL,
     KIND_BUTTON,
     KIND_KEY,
@@ -114,12 +118,22 @@ from .custom_sources import (
     normalize_name,
     parse_button_ids,
     parse_interval,
+    ocr_keyword_raw,
+    parse_ocr_keywords,
     parse_repeat,
     sequence_kind,
     source_names,
     source_payload,
     unique_actions_of_kind,
     unknown_source_actions,
+)
+from .ocr import (
+    DEFAULT_OCR_DELAY,
+    DEFAULT_OCR_POWER_ON_DELAY,
+    MAX_OCR_DELAY,
+    normalize_ocr_url,
+    parse_ocr_delay,
+    saved_ocr_options,
 )
 from .flow_helpers import (
     button_choice_selector,
@@ -176,6 +190,13 @@ class _SchemaWithBack(vol.Schema):
         if isinstance(data, dict) and _go_back_chosen(data.get(ATTR_GO_BACK)):
             return {ATTR_GO_BACK: True}
         return super().__call__(data)
+
+
+def _draft_ocr_url(raw: Any) -> str | None:
+    try:
+        return normalize_ocr_url(raw)
+    except ValueError:
+        return None
 
 
 def _user_schema() -> vol.Schema:
@@ -506,6 +527,13 @@ class HisenseE7NOptionsFlow(OptionsFlowWithReload):
             or "",
             CONF_SOURCE_KEY_DELAY: self._clamp_delay(merged.get(CONF_SOURCE_KEY_DELAY)),
             CONF_CUSTOM_SOURCES: copy_sources(merged.get(CONF_CUSTOM_SOURCES)),
+            CONF_OCR_URL: _draft_ocr_url(merged.get(CONF_OCR_URL)),
+            CONF_OCR_DELAY: parse_ocr_delay(
+                merged.get(CONF_OCR_DELAY), DEFAULT_OCR_DELAY
+            ),
+            CONF_OCR_POWER_ON_DELAY: parse_ocr_delay(
+                merged.get(CONF_OCR_POWER_ON_DELAY), DEFAULT_OCR_POWER_ON_DELAY
+            ),
             CONF_AIJIA_USERNAME: str(merged.get(CONF_AIJIA_USERNAME) or "").strip(),
             CONF_AIJIA_ACCESS_TOKEN: str(merged.get(CONF_AIJIA_ACCESS_TOKEN) or "").strip(),
             CONF_AIJIA_REFRESH_TOKEN: str(merged.get(CONF_AIJIA_REFRESH_TOKEN) or "").strip(),
@@ -563,10 +591,12 @@ class HisenseE7NOptionsFlow(OptionsFlowWithReload):
         names = source_names(self._data[CONF_CUSTOM_SOURCES])
         volume_up = self._data.get(CONF_VOLUME_UP_BUTTON) or "—"
         volume_down = self._data.get(CONF_VOLUME_DOWN_BUTTON) or "—"
+        ocr_url = self._data.get(CONF_OCR_URL)
         return {
             "power_on": str(power_on),
             "source_count": str(len(names)),
             "source_names": ", ".join(names) if names else "—",
+            "ocr": ocr_url if isinstance(ocr_url, str) and ocr_url else "—",
             "volume_up": str(volume_up),
             "volume_down": str(volume_down),
             "host": str(self._data.get(CONF_HOST) or "—"),
@@ -595,6 +625,7 @@ class HisenseE7NOptionsFlow(OptionsFlowWithReload):
             CONF_SOURCE_KEY_DELAY: self._clamp_delay(
                 cleaned.get(CONF_SOURCE_KEY_DELAY, DEFAULT_SOURCE_KEY_DELAY)
             ),
+            **saved_ocr_options(cleaned),
         }
 
     def _reset_source_seq(self) -> None:
@@ -617,12 +648,22 @@ class HisenseE7NOptionsFlow(OptionsFlowWithReload):
         interval = (
             parse_interval(source.get(ATTR_INTERVAL)) if source else DEFAULT_INTERVAL
         )
+        keyword = ""
+        if source:
+            raw = ocr_keyword_raw(source)
+            if isinstance(raw, list):
+                keyword = ", ".join(
+                    part for part in (str(item).strip() for item in raw) if part
+                )
+            elif isinstance(raw, str):
+                keyword = raw.strip()
         name_field = TextSelector(TextSelectorConfig(type="text"))
         schema: dict[Any, Any] = {}
         if name:
             schema[vol.Required(ATTR_NAME, default=name)] = name_field
         else:
             schema[vol.Required(ATTR_NAME)] = name_field
+        schema[vol.Optional(ATTR_OCR_KEYWORD, default=keyword)] = name_field
         schema[vol.Required(ATTR_HIDDEN, default=hidden)] = BooleanSelector()
         schema[vol.Required(ATTR_INTERVAL, default=interval)] = NumberSelector(
             NumberSelectorConfig(
@@ -638,10 +679,12 @@ class HisenseE7NOptionsFlow(OptionsFlowWithReload):
         return vol.Schema(schema)
 
     def _store_source_meta(self, user_input: dict[str, Any]) -> None:
+        keywords = parse_ocr_keywords(user_input.get(ATTR_OCR_KEYWORD))
         self._source_meta = {
             ATTR_NAME: normalize_name(user_input.get(ATTR_NAME)),
             ATTR_HIDDEN: bool(user_input.get(ATTR_HIDDEN)),
             ATTR_INTERVAL: parse_interval(user_input.get(ATTR_INTERVAL)),
+            ATTR_OCR_KEYWORD: ", ".join(keywords),
         }
 
     def _source_meta_errors(self, user_input: dict[str, Any]) -> dict[str, str]:
@@ -717,6 +760,7 @@ class HisenseE7NOptionsFlow(OptionsFlowWithReload):
             hidden=bool(meta[ATTR_HIDDEN]),
             buttons=list(self._seq_actions),
             interval=parse_interval(meta[ATTR_INTERVAL]),
+            ocr_keyword=meta.get(ATTR_OCR_KEYWORD),
         )
         if self._edit_index is None:
             self._data[CONF_CUSTOM_SOURCES].append(preview)
@@ -735,7 +779,15 @@ class HisenseE7NOptionsFlow(OptionsFlowWithReload):
         self._reset_source_seq()
         return self.async_show_menu(
             step_id="init",
-            menu_options=["connection", "power_on", "volume", "sources", "account", "save"],
+            menu_options=[
+                "connection",
+                "power_on",
+                "volume",
+                "sources",
+                "ocr",
+                "account",
+                "save",
+            ],
             description_placeholders=self._menu_placeholders(),
         )
 
@@ -751,11 +803,70 @@ class HisenseE7NOptionsFlow(OptionsFlowWithReload):
         if errors:
             return self.async_show_menu(
                 step_id="init",
-                menu_options=["connection", "power_on", "volume", "sources", "account", "save"],
+                menu_options=[
+                    "connection",
+                    "power_on",
+                    "volume",
+                    "sources",
+                    "ocr",
+                    "account",
+                    "save",
+                ],
                 description_placeholders=self._menu_placeholders(),
             )
         self._persist_aijia_entry_data()
         return self.async_create_entry(title="", data=payload)
+
+    async def async_step_ocr(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        self._ensure_draft()
+        errors: dict[str, str] = {}
+        current_url = self._data.get(CONF_OCR_URL)
+        current_url_s = current_url if isinstance(current_url, str) else ""
+        delay = parse_ocr_delay(self._data.get(CONF_OCR_DELAY), DEFAULT_OCR_DELAY)
+        power_delay = parse_ocr_delay(
+            self._data.get(CONF_OCR_POWER_ON_DELAY), DEFAULT_OCR_POWER_ON_DELAY
+        )
+        if user_input is not None:
+            if self._wants_back(user_input):
+                return await self.async_step_init()
+            try:
+                url = normalize_ocr_url(user_input.get(CONF_OCR_URL))
+            except ValueError:
+                errors[CONF_OCR_URL] = "ocr_url_invalid"
+                current_url_s = (
+                    user_input.get(CONF_OCR_URL)
+                    if isinstance(user_input.get(CONF_OCR_URL), str)
+                    else current_url_s
+                )
+            else:
+                self._data[CONF_OCR_URL] = url
+                self._data[CONF_OCR_DELAY] = parse_ocr_delay(
+                    user_input.get(CONF_OCR_DELAY), DEFAULT_OCR_DELAY
+                )
+                self._data[CONF_OCR_POWER_ON_DELAY] = parse_ocr_delay(
+                    user_input.get(CONF_OCR_POWER_ON_DELAY),
+                    DEFAULT_OCR_POWER_ON_DELAY,
+                )
+                return await self.async_step_init()
+        delay_field = NumberSelector(
+            NumberSelectorConfig(
+                min=0,
+                max=MAX_OCR_DELAY,
+                step=0.1,
+                mode=NumberSelectorMode.BOX,
+                unit_of_measurement="s",
+            )
+        )
+        schema: dict[Any, Any] = {
+            vol.Optional(CONF_OCR_URL, default=current_url_s): TextSelector(
+                TextSelectorConfig(type="text")
+            ),
+            vol.Required(CONF_OCR_DELAY, default=delay): delay_field,
+            vol.Required(CONF_OCR_POWER_ON_DELAY, default=power_delay): delay_field,
+        }
+        return self._show_form("ocr", schema, errors=errors)
 
     def _persist_aijia_entry_data(self) -> None:
         entry = self._entry()
@@ -1042,6 +1153,9 @@ class HisenseE7NOptionsFlow(OptionsFlowWithReload):
             ATTR_NAME: normalize_name(user_input.get(ATTR_NAME)),
             ATTR_HIDDEN: bool(user_input.get(ATTR_HIDDEN)),
             ATTR_INTERVAL: parse_interval(user_input.get(ATTR_INTERVAL)),
+            ATTR_OCR_KEYWORD: ", ".join(
+                parse_ocr_keywords(user_input.get(ATTR_OCR_KEYWORD))
+            ),
         }
         errors = self._source_meta_errors(user_input)
         if errors:
@@ -1104,6 +1218,9 @@ class HisenseE7NOptionsFlow(OptionsFlowWithReload):
             ATTR_NAME: normalize_name(user_input.get(ATTR_NAME)),
             ATTR_HIDDEN: bool(user_input.get(ATTR_HIDDEN)),
             ATTR_INTERVAL: parse_interval(user_input.get(ATTR_INTERVAL)),
+            ATTR_OCR_KEYWORD: ", ".join(
+                parse_ocr_keywords(user_input.get(ATTR_OCR_KEYWORD))
+            ),
             ATTR_BUTTONS: existing_buttons,
         }
         errors = self._source_meta_errors(user_input)

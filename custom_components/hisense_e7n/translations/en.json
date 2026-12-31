@@ -87,12 +87,13 @@
     "step": {
       "init": {
         "title": "Hisense E7N Pro options",
-        "description": "爱家: {aijia}\nPower-on: {power_on}\nVolume +/-: {volume_up} / {volume_down}\nInput sources: {source_count}",
+        "description": "爱家: {aijia}\nPower-on: {power_on}\nVolume +/-: {volume_up} / {volume_down}\nInput sources: {source_count}. Source OCR: {ocr}",
         "menu_options": {
           "connection": "Connection",
           "power_on": "Power on",
           "volume": "Volume buttons",
           "sources": "Input sources",
+          "ocr": "Source OCR",
           "account": "爱家 account",
           "save": "Save"
         }
@@ -167,6 +168,21 @@
         },
         "submit": "Submit"
       },
+      "ocr": {
+        "title": "Source OCR",
+        "description": "When MQTT connects and after switching an input source, capture a screenshot and POST it like curl -X POST \"http://192.168.1.1:9003/ocr\" -F \"file=@a.jpeg\". Matched OSD text becomes media_player.source. Leave the URL empty to disable.",
+        "data": {
+          "ocr_url": "RapidOCR API URL",
+          "ocr_delay": "Delay after switching source",
+          "ocr_power_on_delay": "Delay after the TV connects"
+        },
+        "data_description": {
+          "ocr_url": "POST /ocr with multipart field file (curl -F file=@image). Empty disables OCR.",
+          "ocr_delay": "Wait for the source OSD after the last key, then screenshot.",
+          "ocr_power_on_delay": "Wait after MQTT comes up, then screenshot."
+        },
+        "submit": "Submit"
+      },
       "sources": {
         "title": "Input sources",
         "description": "Named HDMI/AV inputs with a press sequence (this TV's keys and/or button entities, for example Source → Right → OK). Hidden sources stay in this list but not on the media player. Current: {source_names}",
@@ -184,11 +200,13 @@
         "description": "Name the input first. Next you choose this TV's keys or button entities, then how many times to press each one.",
         "data": {
           "name": "Name",
+          "识别关键字": "OCR keywords",
           "hidden": "Hide from source list",
           "interval": "Pause between presses"
         },
         "data_description": {
           "name": "Shown on media_player.select_source (for example HDMI 1).",
+          "识别关键字": "OSD text used to recognize this source. Separate multiple keywords with commas. Leave empty to match the name (HDMI3 matches HDMI 3).",
           "hidden": "Keep the source configured but omit it from the TV source list.",
           "interval": "Seconds to wait after each press except the last."
         },
@@ -207,12 +225,14 @@
         "description": "Current sequence: {sequence}",
         "data": {
           "name": "Name",
+          "识别关键字": "OCR keywords",
           "hidden": "Hide from source list",
           "interval": "Pause between presses",
           "edit_sequence": "Replace press sequence"
         },
         "data_description": {
           "name": "Shown on media_player.select_source (for example HDMI 1).",
+          "识别关键字": "OSD text used to recognize this source. Separate multiple keywords with commas. Leave empty to match the name (HDMI3 matches HDMI 3).",
           "hidden": "Keep the source configured but omit it from the TV source list.",
           "interval": "Seconds to wait after each press except the last.",
           "edit_sequence": "Turn on to pick TV keys or button entities again and set how many times each is pressed."
@@ -301,7 +321,8 @@
       "power_on_required": "This power-on method needs the matching entity, IR command, or Wi-Fi MAC.",
       "volume_button_invalid": "Pick a button, switch, or script entity.",
       "invalid_auth": "爱家 rejected the account or password.",
-      "aijia_connect": "Could not reach 爱家 account servers."
+      "aijia_connect": "Could not reach 爱家 account servers.",
+      "ocr_url_invalid": "Enter an http(s) RapidOCR URL, or leave empty to disable."
     }
   },
   "entity": {

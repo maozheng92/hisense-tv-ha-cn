@@ -30,6 +30,9 @@ from .apps import app_choice_name, app_choice_names, resolve_app
 from .const import (
     CONF_ACCESS_TOKEN,
     CONF_CONTROL_USERNAME,
+    CONF_OCR_DELAY,
+    CONF_OCR_POWER_ON_DELAY,
+    CONF_OCR_URL,
     CONF_REFRESH_TOKEN,
     DATA_COORDINATOR,
     DEFAULT_POWER_ON_COMMAND,
@@ -39,15 +42,28 @@ from .const import (
     POWER_ON_MODE_WOL,
 )
 from .custom_sources import (
+    ATTR_NAME,
     KIND_KEY,
     actions_to_wire_keys,
     classify_source_action,
     copy_sources,
     find_custom_source,
     normalize_custom_sources,
+    resolve_reported_source,
     source_actions,
     source_key_delay,
+    source_ocr_labels,
     visible_source_names,
+)
+from .ocr import (
+    DEFAULT_OCR_DELAY,
+    DEFAULT_OCR_POWER_ON_DELAY,
+    OcrError,
+    clean_ocr_texts,
+    match_source_labels,
+    normalize_ocr_url,
+    parse_ocr_delay,
+    recognize_image,
 )
 from .keys import KEY_VOLUMEDOWN, KEY_VOLUMEUP, normalize_key
 from .local_http import fetch_device_identity
@@ -102,10 +118,18 @@ class HisenseTvHub(DataUpdateCoordinator[TvState]):
         self.custom_sources: list[dict] = []
         self.source_key_delay = DEFAULT_SOURCE_KEY_DELAY
         self.selected_source: str | None = None
+        self.ocr_texts: list[str] = []
+        self.ocr_url_value: str | None = None
+        self.ocr_delay = DEFAULT_OCR_DELAY
+        self.ocr_power_on_delay = DEFAULT_OCR_POWER_ON_DELAY
+        self.media_player_entity_id: str | None = None
+        self.remote_entity_id: str | None = None
         self.last_app: str | None = None
         self.aijia: AijiaTokens | None = None
         self._aijia_fetch_at = 0.0
         self._pin_notified = False
+        self._ocr_gen = 0
+        self._was_available = False
         client.add_listener(self._on_client_state)
 
     @property
@@ -228,6 +252,28 @@ class HisenseTvHub(DataUpdateCoordinator[TvState]):
             wait = DEFAULT_SOURCE_KEY_DELAY
         self.source_key_delay = max(0.0, min(5.0, wait))
 
+    def configure_ocr(
+        self,
+        *,
+        url: object | None,
+        delay: object | None = None,
+        power_on_delay: object | None = None,
+    ) -> None:
+        """Store RapidOCR URL and screenshot delays. Empty URL disables OCR."""
+        try:
+            self.ocr_url_value = normalize_ocr_url(url)
+        except ValueError:
+            _LOGGER.warning("Ignoring invalid RapidOCR URL")
+            self.ocr_url_value = None
+        self.ocr_delay = parse_ocr_delay(delay, DEFAULT_OCR_DELAY)
+        self.ocr_power_on_delay = parse_ocr_delay(
+            power_on_delay, DEFAULT_OCR_POWER_ON_DELAY
+        )
+
+    @property
+    def ocr_url(self) -> str | None:
+        return self.ocr_url_value
+
     async def _ensure_source_control(self) -> None:
         """Reconnect MQTT if needed, else wait for the LAN remoter (volume path)."""
         client = self.client
@@ -285,6 +331,7 @@ class HisenseTvHub(DataUpdateCoordinator[TvState]):
             raise HomeAssistantError(str(err) or "Could not send source keys") from err
         self.selected_source = str(custom["name"])
         self.async_set_updated_data(self.client.state)
+        await self.async_refresh_source_from_ocr(delay=self.ocr_delay)
 
     async def async_select_source(self, source: str) -> None:
         """Custom KEY macro, MQTT HDMI id, or VIDAA app name (1.22.14 fallback)."""
@@ -298,6 +345,7 @@ class HisenseTvHub(DataUpdateCoordinator[TvState]):
                 await self.client.async_change_source(item["id"], source)
                 self.selected_source = source
                 self.async_set_updated_data(self.client.state)
+                await self.async_refresh_source_from_ocr(delay=self.ocr_delay)
                 return
         app = resolve_app(tv.apps, source)
         if app is not None:
@@ -445,6 +493,77 @@ class HisenseTvHub(DataUpdateCoordinator[TvState]):
         )
         return media_id
 
+    def _schedule_ocr_after_connect(self) -> None:
+        """Read the source OSD once MQTT is up (any power-on path)."""
+        if not self.ocr_url:
+            return
+        self._ocr_gen += 1
+        generation = self._ocr_gen
+        self.hass.async_create_task(
+            self.async_refresh_source_from_ocr(
+                delay=self.ocr_power_on_delay, generation=generation
+            )
+        )
+
+    async def async_refresh_source_from_ocr(
+        self, *, delay: float, generation: int | None = None
+    ) -> None:
+        """Screenshot the OSD, OCR it, and set ``selected_source`` on a match."""
+        url = self.ocr_url
+        if not url:
+            return
+        if generation is None:
+            self._ocr_gen += 1
+            generation = self._ocr_gen
+        if delay > 0:
+            await asyncio.sleep(delay)
+        if generation != self._ocr_gen:
+            return
+        try:
+            image = await self.client.async_capture_screenshot()
+            texts = await self.hass.async_add_executor_job(recognize_image, url, image)
+        except (OcrError, OSError, RuntimeError, ConnectionError) as err:
+            _LOGGER.warning("TV %s source OCR failed: %s", self.client.host, err)
+            return
+        if generation != self._ocr_gen:
+            return
+        self.ocr_texts = clean_ocr_texts(texts)
+        visible = set(self.visible_source_names)
+        entries = [
+            (str(source[ATTR_NAME]), *source_ocr_labels(source))
+            for source in self.custom_sources
+        ]
+        for name in self.visible_source_names:
+            if not any(entry[0] == name for entry in entries):
+                entries.append((name, [name], False))
+        matched = match_source_labels(
+            [entry for entry in entries if entry[0] in visible], self.ocr_texts
+        ) or match_source_labels(entries, self.ocr_texts)
+        if matched:
+            self.selected_source = matched
+            _LOGGER.debug(
+                "TV %s source OCR matched %s from %s",
+                self.client.host,
+                matched,
+                texts,
+            )
+        else:
+            _LOGGER.debug(
+                "TV %s source OCR did not match configured names: %s",
+                self.client.host,
+                texts,
+            )
+        self.async_set_updated_data(self.client.state)
+
+    def _sync_selected_source_from_tv(self, state: TvState) -> None:
+        """Map MQTT sourcename / current app onto source_list when OCR is idle."""
+        names = self.visible_source_names
+        mapped = resolve_reported_source(state.source_name, names) or resolve_reported_source(
+            state.current_app, names
+        )
+        if mapped:
+            self.selected_source = mapped
+
     @property
     def can_power_on(self) -> bool:
         if self.power_on_mode == POWER_ON_MODE_WOL:
@@ -486,7 +605,12 @@ class HisenseTvHub(DataUpdateCoordinator[TvState]):
 
     @callback
     def _deliver_state(self, state: TvState) -> None:
+        became_available = bool(state.available) and not self._was_available
+        self._was_available = bool(state.available)
+        self._sync_selected_source_from_tv(state)
         self.async_set_updated_data(state)
+        if became_available:
+            self._schedule_ocr_after_connect()
         self._store_control_password(state)
         notification_id = f"{DOMAIN}_pair_{self.device_name}"
         if state.already_paired and not state.needs_pin:

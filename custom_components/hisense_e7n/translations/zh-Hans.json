@@ -85,12 +85,13 @@
     "step": {
       "init": {
         "title": "海信 E7N Pro 选项",
-        "description": "爱家：{aijia}\n开机：{power_on}\n音量加减：{volume_up} / {volume_down}\n输入源：{source_count} 个",
+        "description": "爱家：{aijia}\n开机：{power_on}\n音量加减：{volume_up} / {volume_down}\n输入源：{source_count} 个。输入源识别：{ocr}",
         "menu_options": {
           "connection": "连接",
           "power_on": "开机方式",
           "volume": "音量按钮",
           "sources": "输入源",
+          "ocr": "输入源识别",
           "account": "爱家账号",
           "save": "保存"
         }
@@ -165,6 +166,21 @@
         },
         "submit": "提交"
       },
+      "ocr": {
+        "title": "输入源识别",
+        "description": "MQTT 连上之后（不只是点开机）、以及切换输入源之后，截一张图发给 RapidOCR。调用与 curl -X POST \"http://192.168.1.1:9003/ocr\" -F \"file=@a.jpeg\" 相同。用 OSD 文字匹配已配置的输入源名称，作为 media_player 的 source。URL 留空则关闭。",
+        "data": {
+          "ocr_url": "RapidOCR API 地址",
+          "ocr_delay": "切源后等待",
+          "ocr_power_on_delay": "开机连上后等待"
+        },
+        "data_description": {
+          "ocr_url": "POST /ocr，表单字段 file（curl -F file=@图）。留空关闭识别。",
+          "ocr_delay": "等输入源 OSD 出现后再截图。",
+          "ocr_power_on_delay": "MQTT 连上后再等一会，再截图。"
+        },
+        "submit": "提交"
+      },
       "sources": {
         "title": "输入源",
         "description": "手动命名 HDMI/AV 输入，并配置切换时要依次按下的本机按键和/或按钮实体（例如：信号源 → 右 → 确认）。隐藏的输入源仍可在此编辑，但不会出现在电视的输入源列表。当前：{source_names}",
@@ -182,11 +198,13 @@
         "description": "先填写名称。下一步选择用本集成按键还是按钮实体，再勾选内容，并为每一项填写重复次数。",
         "data": {
           "name": "名称",
+          "识别关键字": "识别关键字",
           "hidden": "从输入源列表中隐藏",
           "interval": "按键间隔"
         },
         "data_description": {
           "name": "出现在 media_player.select_source 中，例如 HDMI 1。",
+          "识别关键字": "截图 OSD 上用来识别此输入源的文字，多个用逗号分隔。留空则用名称匹配（例如 HDMI3 对应 HDMI 3）。",
           "hidden": "仍保留配置，但不显示在电视输入源列表。",
           "interval": "每次按下后等待的秒数（最后一次除外）。"
         },
@@ -205,12 +223,14 @@
         "description": "当前按键序列：{sequence}",
         "data": {
           "name": "名称",
+          "识别关键字": "识别关键字",
           "hidden": "从输入源列表中隐藏",
           "interval": "按键间隔",
           "edit_sequence": "重新设置按键序列"
         },
         "data_description": {
           "name": "出现在 media_player.select_source 中，例如 HDMI 1。",
+          "识别关键字": "截图 OSD 上用来识别此输入源的文字，多个用逗号分隔。留空则用名称匹配（例如 HDMI3 对应 HDMI 3）。",
           "hidden": "仍保留配置，但不显示在电视输入源列表。",
           "interval": "每次按下后等待的秒数（最后一次除外）。",
           "edit_sequence": "打开后将重新选择本集成按键或按钮实体，并为每一项填写重复次数。"
@@ -299,7 +319,8 @@
       "power_on_required": "当前开机方式还缺对应的实体、红外指令或 Wi-Fi MAC。",
       "volume_button_invalid": "请选择按钮、开关或脚本实体。",
       "invalid_auth": "爱家拒绝了账号或密码。",
-      "aijia_connect": "连不上爱家账号服务器。"
+      "aijia_connect": "连不上爱家账号服务器。",
+      "ocr_url_invalid": "请填写 http(s) 的 RapidOCR 地址，或留空关闭识别。"
     }
   },
   "entity": {

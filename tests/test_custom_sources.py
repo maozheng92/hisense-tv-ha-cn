@@ -127,6 +127,38 @@ def test_classify_source_action_keys_and_ha_buttons(proto_custom_sources) -> Non
     ]
 
 
+def test_copy_sources_keeps_ocr_keywords(proto_custom_sources) -> None:
+    parsed = proto_custom_sources.copy_sources(
+        [
+            {
+                "name": "HDMI 2",
+                "buttons": ["source", "ok"],
+                "ocr_keyword": " HDMI3 ; 机顶盒 ",
+                "识别关键字": " HDMI3 , 暂无发现信号源 ",
+            }
+        ]
+    )
+    assert parsed[0]["识别关键字"] == "HDMI3, 暂无发现信号源"
+    assert proto_custom_sources.source_ocr_labels(parsed[0]) == (
+        ["HDMI3", "暂无发现信号源"],
+        True,
+    )
+    named = proto_custom_sources.copy_sources(
+        [{"name": "HDMI 1", "buttons": ["source", "ok"]}]
+    )
+    assert proto_custom_sources.source_ocr_labels(named[0]) == (["HDMI 1"], False)
+
+
+def test_resolve_reported_source_matches_homekit_names(proto_custom_sources) -> None:
+    names = ["HDMI 1", "HDMI 3", "机顶盒"]
+    resolve = proto_custom_sources.resolve_reported_source
+    assert resolve("HDMI 1", names) == "HDMI 1"
+    assert resolve("hdmi1", names) == "HDMI 1"
+    assert resolve("HDMI3", names) == "HDMI 3"
+    assert resolve("TV", names) is None
+    assert resolve(None, names) is None
+
+
 def test_hidden_sources_stay_callable_but_leave_source_list(proto_custom_sources) -> None:
     sources = proto_custom_sources.normalize_custom_sources(
         [

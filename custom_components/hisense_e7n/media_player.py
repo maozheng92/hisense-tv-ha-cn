@@ -3,6 +3,9 @@
 HDMI/custom macros on source_list. 爱家 我的应用 is a cloud column; the
 media browser is always advertised so more-info keeps 「浏览媒体」.
 VOLUME_SET is never advertised.
+
+``source`` is always a title from ``source_list`` (Sony Bravia / HomeKit).
+iOS Control Center Remote keys arrive as ``homekit_tv_remote_key_pressed``.
 """
 
 from __future__ import annotations
@@ -22,11 +25,12 @@ from homeassistant.components.media_player import (
     MediaType,
 )
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.core import Event, HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import entity_platform
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.restore_state import RestoreEntity
 
 try:
     from homeassistant.components.media_player.errors import BrowseError
@@ -46,6 +50,8 @@ from .apps import (
     format_app_title,
     resolve_app,
 )
+from .const import EVENT_HOMEKIT_TV_REMOTE_KEY_PRESSED
+from .custom_sources import resolve_reported_source
 from .entity import HisenseTvEntity, tv_errors
 from .hub import HisenseTvHub, hub_from_entry
 from .keys import (
@@ -56,6 +62,7 @@ from .keys import (
     KEY_STOP,
     KEY_VOLUMEDOWN,
     KEY_VOLUMEUP,
+    normalize_key,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -75,6 +82,7 @@ _BASE_SUPPORT = (
     | MediaPlayerEntityFeature.PREVIOUS_TRACK
     | MediaPlayerEntityFeature.PLAY_MEDIA
     | MediaPlayerEntityFeature.BROWSE_MEDIA
+    | MediaPlayerEntityFeature.SELECT_SOURCE
 )
 
 
@@ -101,24 +109,36 @@ async def async_setup_entry(
     )
 
 
-class HisenseTvMediaPlayer(HisenseTvEntity, MediaPlayerEntity):
+class HisenseTvMediaPlayer(HisenseTvEntity, RestoreEntity, MediaPlayerEntity):
     """One E7N Pro as a Home Assistant TV."""
 
     _attr_device_class = MediaPlayerDeviceClass.TV
     _attr_name = None
     _attr_icon = "mdi:television"
     _attr_translation_key = "tv"
+    # Static flags: HomeKit rebuilds the TV accessory whenever
+    # supported_features or source_list changes. Same mask as braviatv
+    # minus VOLUME_SET (this TV only has volume +/-).
+    _attr_supported_features = _BASE_SUPPORT
 
     def __init__(self, hub: HisenseTvHub, entry: ConfigEntry) -> None:
         super().__init__(hub, entry)
         self._attr_unique_id = f"{entry.entry_id}_media_player"
 
-    @property
-    def supported_features(self) -> MediaPlayerEntityFeature:
-        features = _BASE_SUPPORT
-        if self.source_list:
-            features |= MediaPlayerEntityFeature.SELECT_SOURCE
-        return features
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        self.hub.media_player_entity_id = self.entity_id
+        last = await self.async_get_last_state()
+        if last is not None and not self.hub.selected_source:
+            restored = last.attributes.get("source")
+            if isinstance(restored, str) and restored.strip():
+                self.hub.selected_source = restored.strip()
+        self.async_on_remove(
+            self.hass.bus.async_listen(
+                EVENT_HOMEKIT_TV_REMOTE_KEY_PRESSED,
+                self._async_homekit_tv_remote_key,
+            )
+        )
 
     @property
     def state(self) -> MediaPlayerState:
@@ -153,17 +173,16 @@ class HisenseTvMediaPlayer(HisenseTvEntity, MediaPlayerEntity):
 
     @property
     def source(self) -> str | None:
-        names = self.source_list or []
-        current_app = self.hub.tv.current_app
-        if current_app in names:
-            return current_app
-        selected = self.hub.selected_source
-        if selected in names:
+        # Sony Bravia: source is always a title from source_list. HomeKit TV
+        # only moves Active Identifier when attributes.source is in source_list.
+        names = list(self.source_list or [])
+        selected = resolve_reported_source(self.hub.selected_source, names)
+        if selected:
             return selected
-        source_name = self.hub.tv.source_name
-        if source_name in names:
-            return source_name
-        return source_name or current_app
+        mqtt = resolve_reported_source(self.hub.tv.source_name, names)
+        if mqtt:
+            return mqtt
+        return resolve_reported_source(self.hub.tv.current_app, names)
 
     @property
     def source_list(self) -> list[str] | None:
@@ -212,9 +231,30 @@ class HisenseTvMediaPlayer(HisenseTvEntity, MediaPlayerEntity):
         with tv_errors():
             await self.hub.client.async_send_key(KEY_CHANNELDOWN)
 
+    async def _async_homekit_tv_remote_key(self, event: Event) -> None:
+        """Map iOS Control Center Remote D-pad keys onto VIDAA KEY_* codes."""
+        data = event.data or {}
+        allowed = {self.entity_id, self.hub.remote_entity_id}
+        allowed.discard(None)
+        if data.get("entity_id") not in allowed:
+            return
+        key_name = data.get("key_name")
+        if not isinstance(key_name, str):
+            return
+        try:
+            key = normalize_key(key_name)
+        except ValueError:
+            return
+        try:
+            await self.hub.async_send_key(key)
+        except (HomeAssistantError, ConnectionError, OSError, RuntimeError):
+            return
+
     async def async_select_source(self, source: str) -> None:
+        names = list(self.source_list or [])
+        resolved = resolve_reported_source(source, names) or source
         with tv_errors():
-            await self.hub.async_select_source(source)
+            await self.hub.async_select_source(resolved)
 
     async def async_launch_app_service(self, name: str, url: str | None = None) -> None:
         with tv_errors():
@@ -308,7 +348,7 @@ class HisenseTvMediaPlayer(HisenseTvEntity, MediaPlayerEntity):
     def extra_state_attributes(self) -> dict[str, Any]:
         self.hub.sync_aijia_from_entry()
         tv = self.hub.client.state
-        return {
+        attrs: dict[str, Any] = {
             "statetype": tv.statetype,
             "auth_mode": tv.auth_mode,
             "source_id": tv.source_id,
@@ -328,10 +368,23 @@ class HisenseTvMediaPlayer(HisenseTvEntity, MediaPlayerEntity):
                     "keys": list(item.get("keys") or []),
                     "buttons": list(item.get("buttons") or item.get("keys") or []),
                     **({"hidden": True} if item.get("hidden") else {}),
+                    **(
+                        {"识别关键字": item["识别关键字"]}
+                        if item.get("识别关键字")
+                        else {}
+                    ),
                 }
                 for item in self.hub.custom_sources
             ],
         }
+        # HA strips media_player.source while state is off. HomeKit reads
+        # attributes.source, so keep the canonical source_list name here.
+        current = self.source
+        if current:
+            attrs["source"] = current
+        if self.hub.ocr_url:
+            attrs["source_ocr"] = list(self.hub.ocr_texts)
+        return attrs
 
 
 def _apps_empty_message(hub: HisenseTvHub) -> str:

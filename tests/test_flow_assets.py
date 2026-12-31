@@ -18,9 +18,10 @@ _FORM_STEPS = (
     "source_seq_repeat",
     "source_delete",
     "source_reorder",
+    "ocr",
     "account",
 )
-_INIT_MENU = ("connection", "power_on", "volume", "sources", "account", "save")
+_INIT_MENU = ("connection", "power_on", "volume", "sources", "ocr", "account", "save")
 _SOURCE_MENU = (
     "source_add",
     "source_edit",
@@ -56,6 +57,9 @@ def test_zh_uses_button_entity_name() -> None:
     assert hidden == "从输入源列表中隐藏"
     assert zh["options"]["step"]["init"]["menu_options"]["volume"] == "音量按钮"
     assert zh["options"]["step"]["init"]["menu_options"]["account"] == "爱家账号"
+    assert zh["options"]["step"]["init"]["menu_options"]["ocr"] == "输入源识别"
+    assert zh["options"]["step"]["ocr"]["data"]["ocr_url"] == "RapidOCR API 地址"
+    assert zh["options"]["step"]["source_add"]["data"]["识别关键字"] == "识别关键字"
     assert zh["options"]["step"]["init"]["description"].startswith("爱家：{aijia}")
     assert "爱家：{aijia}" in zh["options"]["step"]["account"]["description"]
     assert zh["config"]["step"]["account"]["data"]["aijia_password"] == "密码"
@@ -141,11 +145,13 @@ def test_remote_entity_matches_tcl_unnamed_device() -> None:
     assert "_attr_entity_picture" not in text
     assert "_attr_device_class" not in text
     assert "mdi:remote" not in text
+    assert "PARALLEL_UPDATES = 1" in text
+    assert "Confirm" in text or "Sony IRCC" in text
 
 
-def test_version_is_1_25_11() -> None:
+def test_version_is_1_26_0() -> None:
     manifest = _load("manifest.json")
-    assert manifest["version"] == "1.25.11"
+    assert manifest["version"] == "1.26.0"
     assert not (_ROOT / "www").exists()
     assert not (_ROOT / "select.py").exists()
 
@@ -175,8 +181,10 @@ def test_browse_media_is_always_advertised() -> None:
     text = (_ROOT / "media_player.py").read_text(encoding="utf-8")
     base = text.split("_BASE_SUPPORT = (", 1)[1].split(")", 1)[0]
     assert "MediaPlayerEntityFeature.BROWSE_MEDIA" in base
-    features = text.split("def supported_features", 1)[1].split("def state", 1)[0]
-    assert "hub.tv.apps" not in features
+    assert "_attr_supported_features = _BASE_SUPPORT" in text
+    assert "MediaPlayerEntityFeature.SELECT_SOURCE" in text.split("_BASE_SUPPORT = (", 1)[1].split(")", 1)[0]
+    assert "EVENT_HOMEKIT_TV_REMOTE_KEY_PRESSED" in text
+    assert "resolve_reported_source" in text
     placeholder = text.split("def _apps_placeholder", 1)[1].split("def _app_item", 1)[0]
     assert "MediaClass.DIRECTORY" in placeholder
     assert "MediaType.APPS" in placeholder
