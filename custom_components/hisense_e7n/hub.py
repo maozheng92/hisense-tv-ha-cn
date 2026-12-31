@@ -142,6 +142,7 @@ class HisenseTvHub(DataUpdateCoordinator[TvState]):
         self.volume_up_button: str | None = None
         self.volume_down_button: str | None = None
         self.custom_sources: list[dict] = []
+        self.audio_outputs: list[dict] = []
         self.source_key_delay = DEFAULT_SOURCE_KEY_DELAY
         self.selected_source: str | None = None
         self.ocr_texts: list[str] = []
@@ -558,12 +559,28 @@ class HisenseTvHub(DataUpdateCoordinator[TvState]):
                 break
 
     async def async_select_audio_output(self, mode: str) -> None:
-        """Switch 内置音箱 or HDMI eARC."""
+        """Switch 内置音箱 or HDMI eARC using its configured button sequence."""
         if mode not in AUDIO_OUTPUTS:
             raise HomeAssistantError(f"未知音源 {mode}")
+        custom = find_custom_source(self.audio_outputs, mode)
+        if custom is None:
+            raise HomeAssistantError(
+                f"未配置「{mode}」的切换按键序列，请在集成选项「音源」中配置"
+            )
+        actions = source_actions(custom)
+        if not actions:
+            raise HomeAssistantError(
+                f"「{mode}」没有配置任何按键，请在集成选项「音源」中配置"
+            )
+        delay = source_key_delay(custom, self.source_key_delay)
         self._cancel_speaker_volume_work()
         self._cancel_volume_ocr_task()
-        await self.client.async_select_audio_output(mode)
+        try:
+            await self._async_run_action_sequence(actions, delay=delay)
+        except HomeAssistantError:
+            raise
+        except (RuntimeError, ConnectionError, OSError) as err:
+            raise HomeAssistantError(str(err) or f"无法切换音源到 {mode}") from err
         self.audio_output_override = mode
         self.volume_ocr = None
         if mode == AUDIO_EARC:
@@ -645,6 +662,14 @@ class HisenseTvHub(DataUpdateCoordinator[TvState]):
             _LOGGER.exception(
                 "Volume backup button %s.%s failed", call.domain, call.service
             )
+
+    def configure_audio_outputs(self, outputs: object | None) -> None:
+        """Store user-defined 内置音箱 / HDMI eARC press sequences."""
+        try:
+            self.audio_outputs = copy_sources(normalize_custom_sources(outputs))
+        except ValueError:
+            _LOGGER.warning("Ignoring invalid audio outputs", exc_info=True)
+            self.audio_outputs = []
 
     def configure_custom_sources(
         self,
@@ -785,6 +810,39 @@ class HisenseTvHub(DataUpdateCoordinator[TvState]):
                 None, client._wait_for_remoter
             )
 
+    async def _async_run_action_sequence(
+        self, actions: list[str], *, delay: float
+    ) -> None:
+        """Run a mixed TV-key / HA-button sequence (shared by sources & audio outputs)."""
+        kinds = {
+            classified[0]
+            for action in actions
+            if (classified := classify_source_action(action)) is not None
+        }
+        if KIND_KEY in kinds:
+            await self._ensure_source_control()
+        if kinds == {KIND_KEY}:
+            await self.client.async_run_key_sequence(
+                actions_to_wire_keys(actions), delay=delay
+            )
+            return
+        for step, action in enumerate(actions):
+            classified = classify_source_action(action)
+            if classified is None:
+                raise HomeAssistantError(f"Unknown source action {action!r}")
+            kind, value = classified
+            if kind == KIND_KEY:
+                await self.async_send_key(value)
+            else:
+                await self.hass.services.async_call(
+                    "button",
+                    "press",
+                    {ATTR_ENTITY_ID: value},
+                    blocking=True,
+                )
+            if step < len(actions) - 1 and delay > 0:
+                await asyncio.sleep(delay)
+
     async def async_press_source_buttons(self, source: str) -> None:
         """Run a custom source KEY / HA-button sequence (TCL layout)."""
         custom = find_custom_source(self.custom_sources, source)
@@ -794,34 +852,8 @@ class HisenseTvHub(DataUpdateCoordinator[TvState]):
         if not actions:
             raise HomeAssistantError(f"Custom source {source!r} has no presses")
         delay = source_key_delay(custom, self.source_key_delay)
-        kinds = {
-            classified[0]
-            for action in actions
-            if (classified := classify_source_action(action)) is not None
-        }
         try:
-            await self._ensure_source_control()
-            if kinds == {KIND_KEY}:
-                await self.client.async_run_key_sequence(
-                    actions_to_wire_keys(actions), delay=delay
-                )
-            else:
-                for step, action in enumerate(actions):
-                    classified = classify_source_action(action)
-                    if classified is None:
-                        raise HomeAssistantError(f"Unknown source action {action!r}")
-                    kind, value = classified
-                    if kind == KIND_KEY:
-                        await self.async_send_key(value)
-                    else:
-                        await self.hass.services.async_call(
-                            "button",
-                            "press",
-                            {ATTR_ENTITY_ID: value},
-                            blocking=True,
-                        )
-                    if step < len(actions) - 1 and delay > 0:
-                        await asyncio.sleep(delay)
+            await self._async_run_action_sequence(actions, delay=delay)
         except HomeAssistantError:
             raise
         except (RuntimeError, ConnectionError, OSError) as err:

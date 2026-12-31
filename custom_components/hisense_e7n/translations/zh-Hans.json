@@ -85,12 +85,13 @@
     "step": {
       "init": {
         "title": "海信 E7N Pro 选项",
-        "description": "爱家：{aijia}\n开机：{power_on}\n音量加减：{volume_up} / {volume_down}\n输入源：{source_count} 个。输入源识别：{ocr}。静音识别：{mute_match}",
+        "description": "爱家：{aijia}\n开机：{power_on}\n音量加减：{volume_up} / {volume_down}\n输入源：{source_count} 个。音源：{audio_output_count} 个。输入源识别：{ocr}。静音识别：{mute_match}",
         "menu_options": {
           "connection": "连接",
           "power_on": "开机方式",
           "volume": "音量按钮",
           "sources": "输入源",
+          "audio_outputs": "音源",
           "ocr": "输入源识别",
           "mute_match": "静音识别",
           "account": "爱家账号",
@@ -210,6 +211,38 @@
           "save": "保存",
           "sources_done": "返回"
         }
+      },
+      "audio_outputs": {
+        "title": "音源",
+        "description": "与输入源相同，为切换声音输出（内置音箱 / HDMI eARC）配置依次按下的本集成按键和/或按钮实体序列。\n内置音箱：{audio_speaker}\nHDMI eARC：{audio_earc}",
+        "menu_options": {
+          "audio_speaker": "配置「内置音箱」",
+          "audio_earc": "配置「HDMI eARC」",
+          "audio_delete": "删除音源按键序列",
+          "save": "保存",
+          "audio_outputs_done": "返回"
+        }
+      },
+      "audio_form": {
+        "title": "配置音源",
+        "description": "音源：{audio_name}\n当前按键序列：{sequence}",
+        "data": {
+          "interval": "按键间隔",
+          "edit_sequence": "重新设置按键序列"
+        },
+        "data_description": {
+          "interval": "每次按下后等待的秒数（最后一次除外）。",
+          "edit_sequence": "打开后将重新选择本集成按键或按钮实体，并为每一项填写重复次数。"
+        },
+        "submit": "提交"
+      },
+      "audio_delete": {
+        "title": "删除音源按键序列",
+        "description": "清空已保存的音源切换按键序列。点「保存」后无法撤销。",
+        "data": {
+          "name": "音源"
+        },
+        "submit": "提交"
       },
       "source_add": {
         "title": "添加输入源",

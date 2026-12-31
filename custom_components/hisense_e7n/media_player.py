@@ -504,6 +504,14 @@ class HisenseTvMediaPlayer(HisenseTvEntity, RestoreEntity, MediaPlayerEntity):
         if current:
             attrs["source"] = current
         attrs["audio_output"] = self.hub.audio_output
+        attrs["audio_outputs"] = [
+            {
+                "name": item["name"],
+                "keys": list(item.get("keys") or []),
+                "buttons": list(item.get("buttons") or item.get("keys") or []),
+            }
+            for item in self.hub.audio_outputs
+        ]
         if self.hub.ocr_url:
             attrs["source_ocr"] = list(self.hub.ocr_texts)
             attrs["volume_ocr"] = list(self.hub.volume_ocr_texts)

@@ -18,6 +18,8 @@ _FORM_STEPS = (
     "source_seq_repeat",
     "source_delete",
     "source_reorder",
+    "audio_form",
+    "audio_delete",
     "ocr",
     "mute_match",
     "account",
@@ -27,6 +29,7 @@ _INIT_MENU = (
     "power_on",
     "volume",
     "sources",
+    "audio_outputs",
     "ocr",
     "mute_match",
     "account",
@@ -66,6 +69,9 @@ def test_zh_uses_button_entity_name() -> None:
     hidden = zh["options"]["step"]["source_add"]["data"]["hidden"]
     assert hidden == "从输入源列表中隐藏"
     assert zh["options"]["step"]["init"]["menu_options"]["volume"] == "音量按钮"
+    assert zh["options"]["step"]["init"]["menu_options"]["audio_outputs"] == "音源"
+    assert zh["options"]["step"]["audio_outputs"]["menu_options"]["audio_outputs_done"] == "返回"
+    assert zh["options"]["step"]["audio_outputs"]["menu_options"]["save"] == "保存"
     assert zh["options"]["step"]["init"]["menu_options"]["account"] == "爱家账号"
     assert zh["options"]["step"]["init"]["menu_options"]["ocr"] == "输入源识别"
     assert zh["options"]["step"]["init"]["menu_options"]["mute_match"] == "静音识别"
@@ -110,6 +116,8 @@ def test_footer_script_posts_go_back_and_hides_menu_rows() -> None:
     script = (_ROOT / "frontend" / "hisense_e7n_flow.js").read_text(encoding="utf-8")
     assert 'DOMAIN = "hisense_e7n"' in script
     assert 'sources: ["save", "sources_done"]' in script
+    assert 'audio_outputs: ["save", "audio_outputs_done"]' in script
+    assert 'audio_outputs: "音源"' in script
     assert "source_seq_kind_back" in script
     assert "go_back: true" in script
     assert 'next_step_id: "save"' in script
@@ -163,9 +171,9 @@ def test_remote_entity_matches_tcl_unnamed_device() -> None:
     assert "Confirm" in text or "Sony IRCC" in text
 
 
-def test_version_is_1_29_2() -> None:
+def test_version_is_1_30_0() -> None:
     manifest = _load("manifest.json")
-    assert manifest["version"] == "1.29.2"
+    assert manifest["version"] == "1.30.0"
     assert not (_ROOT / "www").exists()
     assert not (_ROOT / "select.py").exists()
 

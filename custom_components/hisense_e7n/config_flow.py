@@ -64,6 +64,7 @@ from .const import (
     CONF_AIJIA_TOKEN_TTL,
     CONF_AIJIA_TV_LOGIN_ID,
     CONF_AIJIA_USERNAME,
+    CONF_AUDIO_OUTPUTS,
     CONF_AUTH_MODE,
     CONF_CLIENT_CERT,
     CONF_CLIENT_KEY,
@@ -118,6 +119,7 @@ from .custom_sources import (
     copy_sources,
     counts_for_kind,
     expand_source_steps,
+    find_custom_source,
     find_source_index,
     name_in_use,
     normalize_name,
@@ -127,11 +129,13 @@ from .custom_sources import (
     parse_ocr_keywords,
     parse_repeat,
     sequence_kind,
+    source_actions,
     source_names,
     source_payload,
     unique_actions_of_kind,
     unknown_source_actions,
 )
+from .volume_ocr import AUDIO_EARC, AUDIO_SPEAKER
 from .ocr import (
     DEFAULT_OCR_DELAY,
     DEFAULT_OCR_POWER_ON_DELAY,
@@ -227,6 +231,7 @@ _OPTIONS_MENU = [
     "power_on",
     "volume",
     "sources",
+    "audio_outputs",
     "ocr",
     "mute_match",
     "account",
@@ -560,6 +565,8 @@ class HisenseE7NOptionsFlow(OptionsFlowWithReload):
         self._data: dict[str, Any] = {}
         self._edit_index: int | None = None
         self._pending_remote: str | None = None
+        self._seq_target = "source"
+        self._audio_mode: str | None = None
         self._source_meta: dict[str, Any] | None = None
         self._source_original_buttons: list[str] = []
         self._seq_kind: str | None = None
@@ -611,6 +618,7 @@ class HisenseE7NOptionsFlow(OptionsFlowWithReload):
             or "",
             CONF_SOURCE_KEY_DELAY: self._clamp_delay(merged.get(CONF_SOURCE_KEY_DELAY)),
             CONF_CUSTOM_SOURCES: copy_sources(merged.get(CONF_CUSTOM_SOURCES)),
+            CONF_AUDIO_OUTPUTS: copy_sources(merged.get(CONF_AUDIO_OUTPUTS)),
             CONF_OCR_URL: _draft_ocr_url(merged.get(CONF_OCR_URL)),
             CONF_OCR_DELAY: parse_ocr_delay(
                 merged.get(CONF_OCR_DELAY), DEFAULT_OCR_DELAY
@@ -683,6 +691,20 @@ class HisenseE7NOptionsFlow(OptionsFlowWithReload):
             button = self._data.get(CONF_POWER_ON_BUTTON) or "—"
             power_on = str(button)
         names = source_names(self._data[CONF_CUSTOM_SOURCES])
+        audio_outputs = self._data[CONF_AUDIO_OUTPUTS]
+        audio_names = source_names(audio_outputs)
+        speaker_item = find_custom_source(audio_outputs, AUDIO_SPEAKER)
+        earc_item = find_custom_source(audio_outputs, AUDIO_EARC)
+        audio_speaker = (
+            format_source_sequence(self.hass, source_actions(speaker_item))
+            if speaker_item
+            else "—"
+        )
+        audio_earc = (
+            format_source_sequence(self.hass, source_actions(earc_item))
+            if earc_item
+            else "—"
+        )
         volume_up = self._data.get(CONF_VOLUME_UP_BUTTON) or "—"
         volume_down = self._data.get(CONF_VOLUME_DOWN_BUTTON) or "—"
         ocr_url = self._data.get(CONF_OCR_URL)
@@ -691,6 +713,9 @@ class HisenseE7NOptionsFlow(OptionsFlowWithReload):
             "power_on": str(power_on),
             "source_count": str(len(names)),
             "source_names": ", ".join(names) if names else "—",
+            "audio_output_count": str(len(audio_names)),
+            "audio_speaker": audio_speaker,
+            "audio_earc": audio_earc,
             "ocr": ocr_url if isinstance(ocr_url, str) and ocr_url else "—",
             "mute_match": match_url if isinstance(match_url, str) and match_url else "—",
             "volume_up": str(volume_up),
@@ -705,6 +730,7 @@ class HisenseE7NOptionsFlow(OptionsFlowWithReload):
     def _saved_options(self) -> dict[str, Any]:
         cleaned = clean_power_on_fields(dict(self._data))
         sources = copy_sources(cleaned.get(CONF_CUSTOM_SOURCES))
+        audio_outputs = copy_sources(cleaned.get(CONF_AUDIO_OUTPUTS))
         return {
             CONF_HOST: str(cleaned.get(CONF_HOST, "")).strip(),
             CONF_PORT: int(cleaned.get(CONF_PORT, DEFAULT_PORT)),
@@ -718,6 +744,7 @@ class HisenseE7NOptionsFlow(OptionsFlowWithReload):
             CONF_VOLUME_UP_BUTTON: cleaned.get(CONF_VOLUME_UP_BUTTON) or "",
             CONF_VOLUME_DOWN_BUTTON: cleaned.get(CONF_VOLUME_DOWN_BUTTON) or "",
             CONF_CUSTOM_SOURCES: sources,
+            CONF_AUDIO_OUTPUTS: audio_outputs,
             CONF_SOURCE_KEY_DELAY: self._clamp_delay(
                 cleaned.get(CONF_SOURCE_KEY_DELAY, DEFAULT_SOURCE_KEY_DELAY)
             ),
@@ -852,6 +879,22 @@ class HisenseE7NOptionsFlow(OptionsFlowWithReload):
         meta = self._source_meta
         if not meta or not self._seq_actions:
             return await self.async_step_source_seq_kind()
+        if self._seq_target == "audio":
+            preview = source_payload(
+                name=str(meta[ATTR_NAME]),
+                hidden=False,
+                buttons=list(self._seq_actions),
+                interval=parse_interval(meta[ATTR_INTERVAL]),
+            )
+            outputs = self._data[CONF_AUDIO_OUTPUTS]
+            if self._edit_index is None:
+                outputs.append(preview)
+            else:
+                outputs[self._edit_index] = preview
+            self._edit_index = None
+            self._audio_mode = None
+            self._reset_source_seq()
+            return await self.async_step_audio_outputs()
         preview = source_payload(
             name=str(meta[ATTR_NAME]),
             hidden=bool(meta[ATTR_HIDDEN]),
@@ -1267,6 +1310,8 @@ class HisenseE7NOptionsFlow(OptionsFlowWithReload):
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         self._ensure_draft()
+        self._seq_target = "source"
+        self._audio_mode = None
         self._edit_index = None
         self._reset_source_seq()
         menu = ["source_add"]
@@ -1281,6 +1326,147 @@ class HisenseE7NOptionsFlow(OptionsFlowWithReload):
             menu_options=menu,
             description_placeholders=self._menu_placeholders(),
         )
+
+    async def async_step_audio_outputs(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        self._ensure_draft()
+        self._seq_target = "audio"
+        self._audio_mode = None
+        self._edit_index = None
+        self._reset_source_seq()
+        menu = ["audio_speaker", "audio_earc"]
+        if self._data[CONF_AUDIO_OUTPUTS]:
+            menu.append("audio_delete")
+        # save / audio_outputs_done are footer actions; the frontend script hides the rows.
+        menu.extend(["save", "audio_outputs_done"])
+        return self.async_show_menu(
+            step_id="audio_outputs",
+            menu_options=menu,
+            description_placeholders=self._menu_placeholders(),
+        )
+
+    async def async_step_audio_outputs_done(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        return await self.async_step_init()
+
+    async def async_step_audio_speaker(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        self._ensure_draft()
+        self._seq_target = "audio"
+        self._audio_mode = AUDIO_SPEAKER
+        self._edit_index = find_source_index(
+            self._data[CONF_AUDIO_OUTPUTS], AUDIO_SPEAKER
+        )
+        self._source_meta = None
+        return await self.async_step_audio_form()
+
+    async def async_step_audio_earc(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        self._ensure_draft()
+        self._seq_target = "audio"
+        self._audio_mode = AUDIO_EARC
+        self._edit_index = find_source_index(
+            self._data[CONF_AUDIO_OUTPUTS], AUDIO_EARC
+        )
+        self._source_meta = None
+        return await self.async_step_audio_form()
+
+    def _audio_meta_schema(
+        self, interval: float, *, editing: bool
+    ) -> vol.Schema:
+        schema: dict[Any, Any] = {
+            vol.Required(ATTR_INTERVAL, default=interval): NumberSelector(
+                NumberSelectorConfig(
+                    min=0,
+                    max=MAX_INTERVAL,
+                    step=0.1,
+                    mode=NumberSelectorMode.BOX,
+                    unit_of_measurement="s",
+                )
+            )
+        }
+        if editing:
+            schema[vol.Required(ATTR_EDIT_SEQUENCE, default=False)] = BooleanSelector()
+        return vol.Schema(schema)
+
+    async def async_step_audio_form(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        self._ensure_draft()
+        mode = self._audio_mode
+        if mode not in (AUDIO_SPEAKER, AUDIO_EARC):
+            return await self.async_step_audio_outputs()
+        outputs = self._data[CONF_AUDIO_OUTPUTS]
+        existing = (
+            outputs[self._edit_index]
+            if self._edit_index is not None and self._edit_index < len(outputs)
+            else None
+        )
+        existing_buttons = (
+            list(existing.get(ATTR_BUTTONS) or existing.get("keys") or [])
+            if existing
+            else []
+        )
+        current_interval = (
+            parse_interval(self._source_meta.get(ATTR_INTERVAL))
+            if self._source_meta
+            else (parse_interval(existing.get(ATTR_INTERVAL)) if existing else DEFAULT_INTERVAL)
+        )
+        if user_input is None:
+            self._source_original_buttons = existing_buttons
+            return self._show_form(
+                "audio_form",
+                self._audio_meta_schema(current_interval, editing=existing is not None),
+                placeholders={
+                    "audio_name": mode,
+                    "sequence": self._sequence_preview() or "—",
+                },
+            )
+        if self._wants_back(user_input):
+            self._source_meta = None
+            return await self.async_step_audio_outputs()
+        self._source_meta = {
+            ATTR_NAME: mode,
+            ATTR_HIDDEN: False,
+            ATTR_INTERVAL: parse_interval(user_input.get(ATTR_INTERVAL)),
+        }
+        self._source_original_buttons = existing_buttons
+        if existing is not None and not user_input.get(ATTR_EDIT_SEQUENCE):
+            self._seq_actions = existing_buttons
+            return await self._finish_source()
+        self._seq_actions = []
+        return await self.async_step_source_seq_kind()
+
+    async def async_step_audio_delete(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        self._ensure_draft()
+        outputs = self._data[CONF_AUDIO_OUTPUTS]
+        if not outputs:
+            return await self.async_step_audio_outputs()
+        names = source_names(outputs)
+        schema = vol.Schema(
+            {
+                vol.Required(ATTR_NAME): SelectSelector(
+                    SelectSelectorConfig(
+                        options=names,
+                        mode=SelectSelectorMode.DROPDOWN,
+                    )
+                )
+            }
+        )
+        if user_input is not None:
+            if self._wants_back(user_input):
+                return await self.async_step_audio_outputs()
+            index = find_source_index(outputs, user_input.get(ATTR_NAME, ""))
+            if index is not None:
+                del self._data[CONF_AUDIO_OUTPUTS][index]
+            return await self.async_step_audio_outputs()
+        return self._show_form("audio_delete", schema)
 
     async def async_step_sources_done(
         self, user_input: dict[str, Any] | None = None
@@ -1396,6 +1582,8 @@ class HisenseE7NOptionsFlow(OptionsFlowWithReload):
     ) -> ConfigFlowResult:
         self._ensure_draft()
         if not self._source_meta:
+            if self._seq_target == "audio":
+                return await self.async_step_audio_outputs()
             return await self.async_step_sources()
         return self.async_show_menu(
             step_id="source_seq_kind",
@@ -1410,6 +1598,8 @@ class HisenseE7NOptionsFlow(OptionsFlowWithReload):
     async def async_step_source_seq_kind_back(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
+        if self._seq_target == "audio":
+            return await self.async_step_audio_form()
         if self._edit_index is None:
             return await self.async_step_source_add()
         return await self.async_step_source_form()

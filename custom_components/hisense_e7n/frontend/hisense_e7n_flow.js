@@ -17,6 +17,7 @@
   const HIDE_MARK = "data-hisense-e7n-hide";
   const HIDDEN_MENU = {
     sources: ["save", "sources_done"],
+    audio_outputs: ["save", "audio_outputs_done"],
     source_seq_kind: ["source_seq_kind_back"],
   };
   const INIT_MENU_LABELS = {
@@ -25,6 +26,7 @@
       power_on: "开机方式",
       volume: "音量按钮",
       sources: "输入源",
+      audio_outputs: "音源",
       ocr: "输入源识别",
       mute: "静音识别",
       mute_match: "静音识别",
@@ -36,6 +38,7 @@
       power_on: "Power on",
       volume: "Volume buttons",
       sources: "Input sources",
+      audio_outputs: "Audio outputs",
       ocr: "Source OCR",
       mute: "Mute match",
       mute_match: "Mute match",
@@ -143,7 +146,9 @@
         const text = (el.textContent || "").replace(/\s+/g, " ").trim();
         const hideSave = hidden.has("save");
         const hideBack =
-          hidden.has("sources_done") || hidden.has("source_seq_kind_back");
+          hidden.has("sources_done") ||
+          hidden.has("audio_outputs_done") ||
+          hidden.has("source_seq_kind_back");
         const byLabel =
           (hideSave && (text === "保存" || text === "Save")) ||
           (hideBack && (text === "返回" || text === "Back"));
@@ -337,7 +342,7 @@
   }
 
   function wantsSave(step) {
-    return step.step_id === "sources";
+    return step.step_id === "sources" || step.step_id === "audio_outputs";
   }
 
   function wantsBack(step) {
@@ -347,6 +352,9 @@
   function backPayload(step) {
     if (step.type === "menu") {
       if (step.step_id === "sources") return { next_step_id: "sources_done" };
+      if (step.step_id === "audio_outputs") {
+        return { next_step_id: "audio_outputs_done" };
+      }
       if (step.step_id === "source_seq_kind") {
         return { next_step_id: "source_seq_kind_back" };
       }

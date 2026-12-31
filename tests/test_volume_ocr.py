@@ -140,9 +140,18 @@ def _load_hub_with_ha_stubs():
     return hub_mod
 
 
+class _FakeServices:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str, dict, bool]] = []
+
+    async def async_call(self, domain: str, service: str, data: dict, blocking: bool = False):
+        self.calls.append((domain, service, dict(data), blocking))
+
+
 class _FakeHass:
     def __init__(self) -> None:
         self.loop = None
+        self.services = _FakeServices()
 
     def async_create_task(self, coro):
         import asyncio
@@ -182,6 +191,7 @@ class _FakeClient:
             screenshot_note="",
         )
         self.sent_keys: list[str] = []
+        self.key_sequences: list[tuple[list[str], float]] = []
         self.speaker_keys: list[str] = []
         self.on_speaker_key = None
 
@@ -190,6 +200,9 @@ class _FakeClient:
 
     async def async_send_key(self, key: str) -> None:
         self.sent_keys.append(key)
+
+    async def async_run_key_sequence(self, keys: list[str], *, delay: float = 0.1) -> None:
+        self.key_sequences.append((list(keys), delay))
 
     async def async_send_speaker_volume_key(self, key: str) -> bool:
         self.speaker_keys.append(key)
@@ -335,3 +348,57 @@ def test_speaker_rapid_steps_accumulate_and_midflight_target_reverses() -> None:
         asyncio.run(_run())
     finally:
         hub_mod.SPEAKER_TARGET_COALESCE_DELAY = orig_coalesce
+
+
+def test_audio_output_switches_via_configured_button_sequences() -> None:
+    import asyncio
+
+    hub_mod = _load_hub_with_ha_stubs()
+
+    async def _run():
+        hass = _FakeHass()
+        client = _FakeClient(initial_volume=14)
+        hub = hub_mod.HisenseTvHub(hass, client, "tv")
+        hub.configure_audio_outputs(
+            [
+                {
+                    "name": hub_mod.AUDIO_SPEAKER,
+                    "buttons": ["settings", "down", "ok"],
+                    "interval": 0.2,
+                },
+                {
+                    "name": hub_mod.AUDIO_EARC,
+                    "buttons": ["button.audio_menu", "right", "button.audio_ok"],
+                    "interval": 0.0,
+                },
+            ]
+        )
+
+        # Pure TV keys sequence -> uses async_run_key_sequence with configured interval.
+        await hub.async_select_audio_output(hub_mod.AUDIO_SPEAKER)
+        assert hub.audio_output == hub_mod.AUDIO_SPEAKER
+        assert client.key_sequences == [
+            (["KEY_CONTROL_CENTER", "KEY_DOWN", "KEY_OK"], 0.2)
+        ]
+
+        # Mixed HA button.* + TV key sequence -> calls button.press and async_send_key in order.
+        hub.speaker_volume = 18
+        await hub.async_select_audio_output(hub_mod.AUDIO_EARC)
+        assert hub.audio_output == hub_mod.AUDIO_EARC
+        assert hub.speaker_volume is None
+        assert hass.services.calls == [
+            ("button", "press", {"entity_id": "button.audio_menu"}, True),
+            ("button", "press", {"entity_id": "button.audio_ok"}, True),
+        ]
+        assert client.sent_keys == ["KEY_RIGHT"]
+
+        # Unconfigured audio output raises a clear error instead of calling voice.
+        hub.configure_audio_outputs([])
+        raised = False
+        try:
+            await hub.async_select_audio_output(hub_mod.AUDIO_SPEAKER)
+        except hub_mod.HomeAssistantError as err:
+            raised = "未配置" in str(err)
+        assert raised is True
+
+    asyncio.run(_run())
