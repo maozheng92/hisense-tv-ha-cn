@@ -47,6 +47,26 @@
     },
   };
 
+  const STEP_MENU_LABELS = {
+    init: INIT_MENU_LABELS,
+    audio_outputs: {
+      zh: {
+        audio_speaker: "配置「内置音箱」",
+        audio_earc: "配置「HDMI eARC」",
+        audio_delete: "删除音源按键序列",
+        save: "保存",
+        audio_outputs_done: "返回",
+      },
+      en: {
+        audio_speaker: "Configure 内置音箱",
+        audio_earc: "Configure HDMI eARC",
+        audio_delete: "Delete audio output sequence",
+        save: "Save",
+        audio_outputs_done: "Back",
+      },
+    },
+  };
+
   function isZh(hass) {
     const lang = String(
       hass?.language || hass?.locale?.language || ""
@@ -116,8 +136,9 @@
   }
 
   function fillEmptyMenuLabels(dialog, stepId, hass) {
-    if (stepId !== "init") return;
-    const labels = isZh(hass) ? INIT_MENU_LABELS.zh : INIT_MENU_LABELS.en;
+    const stepMap = STEP_MENU_LABELS[stepId];
+    if (!stepMap) return;
+    const labels = isZh(hass) ? stepMap.zh : stepMap.en;
     for (const menu of deepQuery(dialog, "step-flow-menu")) {
       const items = deepQuery(
         menu,

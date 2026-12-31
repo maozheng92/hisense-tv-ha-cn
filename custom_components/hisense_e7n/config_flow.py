@@ -238,15 +238,13 @@ _OPTIONS_MENU = [
     "save",
 ]
 _COMPONENT_DIR = Path(__file__).resolve().parent
+_TRANSLATION_CACHE: dict[str, dict[str, Any]] = {}
 
 
-def _translation_init_menu_labels(language: str | None) -> dict[str, str]:
-    """Load init menu labels so HA can show them without a translation lookup.
-
-    Options-flow menus fall back to an empty headline when the key is missing
-    from the frontend translation cache, which leaves a blank row.
-    """
+def _load_translation_dict(language: str | None) -> dict[str, Any]:
     lang = (language or "en").replace("_", "-")
+    if lang in _TRANSLATION_CACHE:
+        return _TRANSLATION_CACHE[lang]
     names: list[str] = []
     if lang.lower().startswith("zh"):
         names.append("zh-Hans")
@@ -263,29 +261,54 @@ def _translation_init_menu_labels(language: str | None) -> dict[str, str]:
             data = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             continue
-        labels = (
-            data.get("options", {})
-            .get("step", {})
-            .get("init", {})
-            .get("menu_options", {})
-        )
-        if isinstance(labels, dict) and labels:
-            return {
-                str(key): str(value)
-                for key, value in labels.items()
-                if isinstance(value, str) and value.strip()
-            }
+        if isinstance(data, dict) and data:
+            _TRANSLATION_CACHE[lang] = data
+            return data
     return {}
 
 
-def _labeled_options_menu(hass: Any) -> dict[str, str]:
+def _translation_step_menu_labels(
+    language: str | None, step_id: str
+) -> dict[str, str]:
+    """Load menu_options labels for a step so HA never renders blank rows.
+
+    Options-flow menus fall back to an empty headline when newly added keys are
+    missing from the frontend translation cache.
+    """
+    data = _load_translation_dict(language)
+    labels = (
+        data.get("options", {})
+        .get("step", {})
+        .get(step_id, {})
+        .get("menu_options", {})
+    )
+    if isinstance(labels, dict) and labels:
+        return {
+            str(key): str(value)
+            for key, value in labels.items()
+            if isinstance(value, str) and value.strip()
+        }
+    return {}
+
+
+def _translation_init_menu_labels(language: str | None) -> dict[str, str]:
+    return _translation_step_menu_labels(language, "init")
+
+
+def _labeled_step_menu(
+    hass: Any, step_id: str, step_ids: list[str]
+) -> dict[str, str]:
     language = None
     try:
         language = hass.config.language
     except AttributeError:
         language = None
-    labels = _translation_init_menu_labels(language)
-    return {step_id: labels.get(step_id) or step_id for step_id in _OPTIONS_MENU}
+    labels = _translation_step_menu_labels(language, step_id)
+    return {item: labels.get(item) or item for item in step_ids}
+
+
+def _labeled_options_menu(hass: Any) -> dict[str, str]:
+    return _labeled_step_menu(hass, "init", _OPTIONS_MENU)
 
 
 def _user_schema() -> vol.Schema:
@@ -1323,7 +1346,7 @@ class HisenseE7NOptionsFlow(OptionsFlowWithReload):
         menu.extend(["save", "sources_done"])
         return self.async_show_menu(
             step_id="sources",
-            menu_options=menu,
+            menu_options=_labeled_step_menu(self.hass, "sources", menu),
             description_placeholders=self._menu_placeholders(),
         )
 
@@ -1342,7 +1365,7 @@ class HisenseE7NOptionsFlow(OptionsFlowWithReload):
         menu.extend(["save", "audio_outputs_done"])
         return self.async_show_menu(
             step_id="audio_outputs",
-            menu_options=menu,
+            menu_options=_labeled_step_menu(self.hass, "audio_outputs", menu),
             description_placeholders=self._menu_placeholders(),
         )
 
@@ -1587,11 +1610,15 @@ class HisenseE7NOptionsFlow(OptionsFlowWithReload):
             return await self.async_step_sources()
         return self.async_show_menu(
             step_id="source_seq_kind",
-            menu_options=[
-                "source_seq_keys",
-                "source_seq_buttons",
-                "source_seq_kind_back",
-            ],
+            menu_options=_labeled_step_menu(
+                self.hass,
+                "source_seq_kind",
+                [
+                    "source_seq_keys",
+                    "source_seq_buttons",
+                    "source_seq_kind_back",
+                ],
+            ),
             description_placeholders={"sequence": self._sequence_preview()},
         )
 

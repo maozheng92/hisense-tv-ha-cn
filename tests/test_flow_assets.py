@@ -171,9 +171,9 @@ def test_remote_entity_matches_tcl_unnamed_device() -> None:
     assert "Confirm" in text or "Sony IRCC" in text
 
 
-def test_version_is_1_30_0() -> None:
+def test_version_is_1_30_1() -> None:
     manifest = _load("manifest.json")
-    assert manifest["version"] == "1.30.0"
+    assert manifest["version"] == "1.30.1"
     assert not (_ROOT / "www").exists()
     assert not (_ROOT / "select.py").exists()
 
@@ -246,6 +246,7 @@ def test_browse_media_is_always_advertised() -> None:
     flow = (_ROOT / "config_flow.py").read_text(encoding="utf-8")
     assert "async def async_step_mute_match" in flow
     assert "_labeled_options_menu" in flow
+    assert '_labeled_step_menu(self.hass, "audio_outputs"' in flow
     assert "async def _async_commit_aijia_session" in flow
     assert "aijia_status_text" in flow
     assert "default_launch_apps" in text
