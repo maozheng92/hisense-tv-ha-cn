@@ -187,6 +187,8 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Unload a config entry."""
     unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     stored = hass.data[DOMAIN].pop(entry.entry_id, None)
+    if stored and DATA_COORDINATOR in stored:
+        stored[DATA_COORDINATOR].async_shutdown()
     if stored and DATA_CLIENT in stored:
         await stored[DATA_CLIENT].async_disconnect()
     if getattr(entry, "runtime_data", None) is not None:

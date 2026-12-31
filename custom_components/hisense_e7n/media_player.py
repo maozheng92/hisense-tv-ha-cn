@@ -183,8 +183,10 @@ class HisenseTvMediaPlayer(HisenseTvEntity, RestoreEntity, MediaPlayerEntity):
 
     @property
     def volume_level(self) -> float | None:
-        if self.hub.speaker_mode and self.hub.speaker_volume is not None:
-            return max(0.0, min(1.0, self.hub.speaker_volume / 100.0))
+        if self.hub.speaker_mode:
+            level = self.hub.reported_speaker_volume
+            if level is not None:
+                return max(0.0, min(1.0, level / 100.0))
         volume = self.hub.tv.volume
         if volume is None:
             return None

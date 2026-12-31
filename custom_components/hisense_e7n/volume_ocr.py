@@ -26,6 +26,8 @@ _SOURCE_NUM_RE = re.compile(r"hdmi\s*\d+", re.IGNORECASE)
 _LEVEL_RE = re.compile(r"(?<!\d)(\d{1,3})(?!\d)")
 
 VOLUME_OCR_DELAY = 1.0
+# Short coalesce window so rapid slider drags merge into the latest target.
+SPEAKER_TARGET_COALESCE_DELAY = 0.12
 # Speaker-mode moves smaller than this send a fixed burst, then calibrate.
 SPEAKER_SMALL_DELTA = 3
 SPEAKER_SMALL_BURST = 3
