@@ -20,6 +20,10 @@ from .const import (
     CONF_CLIENT_UUID,
     CONF_CONTROL_USERNAME,
     CONF_CUSTOM_SOURCES,
+    CONF_MATCH_DELAY,
+    CONF_MATCH_TEMPLATE,
+    CONF_MATCH_THRESHOLD,
+    CONF_MATCH_URL,
     CONF_OCR_DELAY,
     CONF_OCR_POWER_ON_DELAY,
     CONF_OCR_URL,
@@ -151,6 +155,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         url=data.get(CONF_OCR_URL),
         delay=data.get(CONF_OCR_DELAY),
         power_on_delay=data.get(CONF_OCR_POWER_ON_DELAY),
+    )
+    hub.configure_mute_match(
+        url=data.get(CONF_MATCH_URL),
+        template=data.get(CONF_MATCH_TEMPLATE),
+        threshold=data.get(CONF_MATCH_THRESHOLD),
+        delay=data.get(CONF_MATCH_DELAY),
     )
     hub.configure_aijia(data)
     await hub.async_config_entry_first_refresh()

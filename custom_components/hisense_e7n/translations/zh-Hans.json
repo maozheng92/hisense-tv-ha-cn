@@ -85,13 +85,14 @@
     "step": {
       "init": {
         "title": "海信 E7N Pro 选项",
-        "description": "爱家：{aijia}\n开机：{power_on}\n音量加减：{volume_up} / {volume_down}\n输入源：{source_count} 个。输入源识别：{ocr}",
+        "description": "爱家：{aijia}\n开机：{power_on}\n音量加减：{volume_up} / {volume_down}\n输入源：{source_count} 个。输入源识别：{ocr}。静音识别：{mute_match}",
         "menu_options": {
           "connection": "连接",
           "power_on": "开机方式",
           "volume": "音量按钮",
           "sources": "输入源",
           "ocr": "输入源识别",
+          "mute": "静音识别",
           "account": "爱家账号",
           "save": "保存"
         }
@@ -178,6 +179,23 @@
           "ocr_url": "POST /ocr，表单字段 file（curl -F file=@图）。留空关闭识别。",
           "ocr_delay": "等输入源 OSD 出现后再截图。",
           "ocr_power_on_delay": "MQTT 连上后再等一会，再截图。"
+        },
+        "submit": "提交"
+      },
+      "mute": {
+        "title": "静音识别",
+        "description": "静音与取消静音之后截一张图，发给 OpenCV。调用与 curl -X POST \"http://192.168.1.1:9004/match\" -F \"file=@a.jpeg\" -F \"template_name=mute.jpeg\" -F \"threshold=0.8\" 相同。匹配到静音图标则 is_volume_muted 为真。URL 留空则仍只用 MQTT 静音。",
+        "data": {
+          "match_url": "OpenCV 匹配地址",
+          "match_template": "静音模板名",
+          "match_threshold": "匹配阈值",
+          "match_delay": "静音后等待"
+        },
+        "data_description": {
+          "match_url": "POST /match，表单字段 file、template_name、threshold。留空关闭图标识别。",
+          "match_template": "匹配服务上的模板文件名，默认 mute.jpeg。",
+          "match_threshold": "作为 threshold 传给匹配服务，默认 0.8。",
+          "match_delay": "等静音 OSD 出现后再截图。"
         },
         "submit": "提交"
       },
@@ -320,7 +338,8 @@
       "volume_button_invalid": "请选择按钮、开关或脚本实体。",
       "invalid_auth": "爱家拒绝了账号或密码。",
       "aijia_connect": "连不上爱家账号服务器。",
-      "ocr_url_invalid": "请填写 http(s) 的 RapidOCR 地址，或留空关闭识别。"
+      "ocr_url_invalid": "请填写 http(s) 的 RapidOCR 地址，或留空关闭识别。",
+      "match_url_invalid": "请填写 http(s) 的 OpenCV /match 地址，或留空关闭识别。"
     }
   },
   "entity": {

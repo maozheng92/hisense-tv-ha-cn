@@ -161,11 +161,11 @@ class HisenseTvMediaPlayer(HisenseTvEntity, RestoreEntity, MediaPlayerEntity):
 
     @property
     def is_volume_muted(self) -> bool | None:
-        """VIDAA MQTT ``volumechange`` reports mute (``mute`` / type 2)."""
+        """OpenCV mute-icon match when configured, else MQTT ``volumechange``."""
         tv = self.hub.tv
         if not tv.available:
             return None
-        return tv.muted
+        return self.hub.reported_muted
 
     @property
     def media_title(self) -> str | None:
@@ -205,11 +205,9 @@ class HisenseTvMediaPlayer(HisenseTvEntity, RestoreEntity, MediaPlayerEntity):
         self.async_write_ha_state()
 
     async def async_mute_volume(self, mute: bool) -> None:
-        tv = self.hub.client.state
-        if tv.muted != mute:
-            with tv_errors():
-                await self.hub.client.async_toggle_mute()
-            self.async_write_ha_state()
+        with tv_errors():
+            await self.hub.async_set_mute(mute)
+        self.async_write_ha_state()
 
     async def async_media_play(self) -> None:
         with tv_errors():
@@ -384,6 +382,12 @@ class HisenseTvMediaPlayer(HisenseTvEntity, RestoreEntity, MediaPlayerEntity):
             attrs["source"] = current
         if self.hub.ocr_url:
             attrs["source_ocr"] = list(self.hub.ocr_texts)
+        if self.hub.mute_match_url and self.hub.mute_match is not None:
+            attrs["mute_match"] = {
+                "matched": self.hub.mute_match.matched,
+                "score": self.hub.mute_match.score,
+                "template": self.hub.match_template,
+            }
         return attrs
 
 

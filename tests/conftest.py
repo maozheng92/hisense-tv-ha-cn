@@ -89,5 +89,10 @@ def proto_ocr():
 
 
 @pytest.fixture(scope="session")
+def proto_mute_match():
+    return load_proto("mute_match")
+
+
+@pytest.fixture(scope="session")
 def proto_ble(proto_keys):
     return load_proto("ble_hid")

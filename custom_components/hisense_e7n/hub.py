@@ -65,7 +65,19 @@ from .ocr import (
     parse_ocr_delay,
     recognize_image,
 )
-from .keys import KEY_VOLUMEDOWN, KEY_VOLUMEUP, normalize_key
+from .mute_match import (
+    DEFAULT_MATCH_DELAY,
+    DEFAULT_MATCH_TEMPLATE,
+    DEFAULT_MATCH_THRESHOLD,
+    MatchError,
+    MatchResult,
+    match_image,
+    normalize_match_template,
+    normalize_match_url,
+    parse_match_delay,
+    parse_match_threshold,
+)
+from .keys import KEY_MUTE, KEY_VOLUMEDOWN, KEY_VOLUMEUP, normalize_key
 from .local_http import fetch_device_identity
 from .power import (
     entity_press_call,
@@ -122,6 +134,12 @@ class HisenseTvHub(DataUpdateCoordinator[TvState]):
         self.ocr_url_value: str | None = None
         self.ocr_delay = DEFAULT_OCR_DELAY
         self.ocr_power_on_delay = DEFAULT_OCR_POWER_ON_DELAY
+        self.match_url_value: str | None = None
+        self.match_template = DEFAULT_MATCH_TEMPLATE
+        self.match_threshold = DEFAULT_MATCH_THRESHOLD
+        self.match_delay = DEFAULT_MATCH_DELAY
+        self.mute_matched: bool | None = None
+        self.mute_match: MatchResult | None = None
         self.media_player_entity_id: str | None = None
         self.remote_entity_id: str | None = None
         self.last_app: str | None = None
@@ -129,6 +147,7 @@ class HisenseTvHub(DataUpdateCoordinator[TvState]):
         self._aijia_fetch_at = 0.0
         self._pin_notified = False
         self._ocr_gen = 0
+        self._mute_gen = 0
         self._was_available = False
         client.add_listener(self._on_client_state)
 
@@ -202,6 +221,9 @@ class HisenseTvHub(DataUpdateCoordinator[TvState]):
         if name in {"screenshot", "capture", "capturescreen", "截屏"}:
             await self.async_capture_and_store_screenshot()
             return
+        if name == KEY_MUTE:
+            await self.async_toggle_mute()
+            return
         await self.client.async_send_key(key)
 
     async def async_volume_step(self, delta: int) -> None:
@@ -270,9 +292,91 @@ class HisenseTvHub(DataUpdateCoordinator[TvState]):
             power_on_delay, DEFAULT_OCR_POWER_ON_DELAY
         )
 
+    def configure_mute_match(
+        self,
+        *,
+        url: object | None,
+        template: object | None = None,
+        threshold: object | None = None,
+        delay: object | None = None,
+    ) -> None:
+        """Store OpenCV /match URL used after mute and unmute. Empty URL disables it."""
+        try:
+            self.match_url_value = normalize_match_url(url)
+        except ValueError:
+            _LOGGER.warning("Ignoring invalid OpenCV match URL")
+            self.match_url_value = None
+        self.match_template = normalize_match_template(template)
+        self.match_threshold = parse_match_threshold(threshold)
+        self.match_delay = parse_match_delay(delay, DEFAULT_MATCH_DELAY)
+
     @property
     def ocr_url(self) -> str | None:
         return self.ocr_url_value
+
+    @property
+    def mute_match_url(self) -> str | None:
+        return self.match_url_value
+
+    @property
+    def reported_muted(self) -> bool:
+        """Prefer the last OpenCV mute-icon result when matching is enabled."""
+        if self.mute_match_url and self.mute_matched is not None:
+            return self.mute_matched
+        return bool(self.tv.muted)
+
+    async def async_toggle_mute(self) -> None:
+        """Send KEY_MUTE, then screenshot and match the mute icon."""
+        await self.client.async_toggle_mute()
+        await self.async_refresh_mute_from_match()
+
+    async def async_set_mute(self, mute: bool) -> None:
+        """Mute or unmute, then screenshot so OpenCV can confirm the icon."""
+        if self.reported_muted != mute:
+            await self.client.async_toggle_mute()
+        await self.async_refresh_mute_from_match()
+
+    async def async_refresh_mute_from_match(
+        self, *, delay: float | None = None, generation: int | None = None
+    ) -> None:
+        """Screenshot after mute/unmute and POST the frame to OpenCV /match."""
+        url = self.mute_match_url
+        if not url:
+            return
+        if generation is None:
+            self._mute_gen += 1
+            generation = self._mute_gen
+        wait = self.match_delay if delay is None else delay
+        if wait > 0:
+            await asyncio.sleep(wait)
+        if generation != self._mute_gen:
+            return
+        try:
+            image = await self.client.async_capture_screenshot()
+            result = await self.hass.async_add_executor_job(
+                lambda: match_image(
+                    url,
+                    image,
+                    template_name=self.match_template,
+                    threshold=self.match_threshold,
+                )
+            )
+        except (MatchError, OSError, RuntimeError, ConnectionError) as err:
+            _LOGGER.warning("TV %s mute icon match failed: %s", self.client.host, err)
+            return
+        if generation != self._mute_gen:
+            return
+        self.mute_match = result
+        self.mute_matched = result.matched
+        self.client.state.muted = result.matched
+        _LOGGER.debug(
+            "TV %s mute icon match=%s score=%s template=%s",
+            self.client.host,
+            result.matched,
+            result.score,
+            self.match_template,
+        )
+        self.async_set_updated_data(self.client.state)
 
     async def _ensure_source_control(self) -> None:
         """Reconnect MQTT if needed, else wait for the LAN remoter (volume path)."""

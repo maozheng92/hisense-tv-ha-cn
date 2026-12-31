@@ -87,13 +87,14 @@
     "step": {
       "init": {
         "title": "Hisense E7N Pro options",
-        "description": "爱家: {aijia}\nPower-on: {power_on}\nVolume +/-: {volume_up} / {volume_down}\nInput sources: {source_count}. Source OCR: {ocr}",
+        "description": "爱家: {aijia}\nPower-on: {power_on}\nVolume +/-: {volume_up} / {volume_down}\nInput sources: {source_count}. Source OCR: {ocr}. Mute match: {mute_match}",
         "menu_options": {
           "connection": "Connection",
           "power_on": "Power on",
           "volume": "Volume buttons",
           "sources": "Input sources",
           "ocr": "Source OCR",
+          "mute": "Mute match",
           "account": "爱家 account",
           "save": "Save"
         }
@@ -180,6 +181,23 @@
           "ocr_url": "POST /ocr with multipart field file (curl -F file=@image). Empty disables OCR.",
           "ocr_delay": "Wait for the source OSD after the last key, then screenshot.",
           "ocr_power_on_delay": "Wait after MQTT comes up, then screenshot."
+        },
+        "submit": "Submit"
+      },
+      "mute": {
+        "title": "Mute match",
+        "description": "After mute and unmute, capture a screenshot and POST it like curl -X POST \"http://192.168.1.1:9004/match\" -F \"file=@a.jpeg\" -F \"template_name=mute.jpeg\" -F \"threshold=0.8\". A hit means the mute icon is on screen, so is_volume_muted is true. Leave the URL empty to keep MQTT mute only.",
+        "data": {
+          "match_url": "OpenCV match API URL",
+          "match_template": "Mute template name",
+          "match_threshold": "Match threshold",
+          "match_delay": "Delay after mute or unmute"
+        },
+        "data_description": {
+          "match_url": "POST /match with multipart file, template_name, and threshold. Empty disables mute-icon matching.",
+          "match_template": "Template file name on the matcher, default mute.jpeg.",
+          "match_threshold": "Passed to the matcher as threshold. Default 0.8.",
+          "match_delay": "Wait for the mute OSD after KEY_MUTE, then screenshot."
         },
         "submit": "Submit"
       },
@@ -322,7 +340,8 @@
       "volume_button_invalid": "Pick a button, switch, or script entity.",
       "invalid_auth": "爱家 rejected the account or password.",
       "aijia_connect": "Could not reach 爱家 account servers.",
-      "ocr_url_invalid": "Enter an http(s) RapidOCR URL, or leave empty to disable."
+      "ocr_url_invalid": "Enter an http(s) RapidOCR URL, or leave empty to disable.",
+      "match_url_invalid": "Enter an http(s) OpenCV /match URL, or leave empty to disable."
     }
   },
   "entity": {

@@ -19,9 +19,19 @@ _FORM_STEPS = (
     "source_delete",
     "source_reorder",
     "ocr",
+    "mute",
     "account",
 )
-_INIT_MENU = ("connection", "power_on", "volume", "sources", "ocr", "account", "save")
+_INIT_MENU = (
+    "connection",
+    "power_on",
+    "volume",
+    "sources",
+    "ocr",
+    "mute",
+    "account",
+    "save",
+)
 _SOURCE_MENU = (
     "source_add",
     "source_edit",
@@ -58,7 +68,9 @@ def test_zh_uses_button_entity_name() -> None:
     assert zh["options"]["step"]["init"]["menu_options"]["volume"] == "音量按钮"
     assert zh["options"]["step"]["init"]["menu_options"]["account"] == "爱家账号"
     assert zh["options"]["step"]["init"]["menu_options"]["ocr"] == "输入源识别"
+    assert zh["options"]["step"]["init"]["menu_options"]["mute"] == "静音识别"
     assert zh["options"]["step"]["ocr"]["data"]["ocr_url"] == "RapidOCR API 地址"
+    assert zh["options"]["step"]["mute"]["data"]["match_url"] == "OpenCV 匹配地址"
     assert zh["options"]["step"]["source_add"]["data"]["识别关键字"] == "识别关键字"
     assert zh["options"]["step"]["init"]["description"].startswith("爱家：{aijia}")
     assert "爱家：{aijia}" in zh["options"]["step"]["account"]["description"]
@@ -149,9 +161,9 @@ def test_remote_entity_matches_tcl_unnamed_device() -> None:
     assert "Confirm" in text or "Sony IRCC" in text
 
 
-def test_version_is_1_26_0() -> None:
+def test_version_is_1_27_0() -> None:
     manifest = _load("manifest.json")
-    assert manifest["version"] == "1.26.0"
+    assert manifest["version"] == "1.27.0"
     assert not (_ROOT / "www").exists()
     assert not (_ROOT / "select.py").exists()
 

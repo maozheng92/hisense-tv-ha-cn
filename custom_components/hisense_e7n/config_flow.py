@@ -68,6 +68,10 @@ from .const import (
     CONF_CLIENT_KEY,
     CONF_CLIENT_UUID,
     CONF_CUSTOM_SOURCES,
+    CONF_MATCH_DELAY,
+    CONF_MATCH_TEMPLATE,
+    CONF_MATCH_THRESHOLD,
+    CONF_MATCH_URL,
     CONF_OCR_DELAY,
     CONF_OCR_POWER_ON_DELAY,
     CONF_OCR_URL,
@@ -135,6 +139,17 @@ from .ocr import (
     parse_ocr_delay,
     saved_ocr_options,
 )
+from .mute_match import (
+    DEFAULT_MATCH_DELAY,
+    DEFAULT_MATCH_TEMPLATE,
+    DEFAULT_MATCH_THRESHOLD,
+    MAX_MATCH_DELAY,
+    normalize_match_template,
+    normalize_match_url,
+    parse_match_delay,
+    parse_match_threshold,
+    saved_match_options,
+)
 from .flow_helpers import (
     button_choice_selector,
     format_action_label,
@@ -197,6 +212,25 @@ def _draft_ocr_url(raw: Any) -> str | None:
         return normalize_ocr_url(raw)
     except ValueError:
         return None
+
+
+def _draft_match_url(raw: Any) -> str | None:
+    try:
+        return normalize_match_url(raw)
+    except ValueError:
+        return None
+
+
+_OPTIONS_MENU = [
+    "connection",
+    "power_on",
+    "volume",
+    "sources",
+    "ocr",
+    "mute",
+    "account",
+    "save",
+]
 
 
 def _user_schema() -> vol.Schema:
@@ -534,6 +568,16 @@ class HisenseE7NOptionsFlow(OptionsFlowWithReload):
             CONF_OCR_POWER_ON_DELAY: parse_ocr_delay(
                 merged.get(CONF_OCR_POWER_ON_DELAY), DEFAULT_OCR_POWER_ON_DELAY
             ),
+            CONF_MATCH_URL: _draft_match_url(merged.get(CONF_MATCH_URL)),
+            CONF_MATCH_TEMPLATE: normalize_match_template(
+                merged.get(CONF_MATCH_TEMPLATE)
+            ),
+            CONF_MATCH_THRESHOLD: parse_match_threshold(
+                merged.get(CONF_MATCH_THRESHOLD), DEFAULT_MATCH_THRESHOLD
+            ),
+            CONF_MATCH_DELAY: parse_match_delay(
+                merged.get(CONF_MATCH_DELAY), DEFAULT_MATCH_DELAY
+            ),
             CONF_AIJIA_USERNAME: str(merged.get(CONF_AIJIA_USERNAME) or "").strip(),
             CONF_AIJIA_ACCESS_TOKEN: str(merged.get(CONF_AIJIA_ACCESS_TOKEN) or "").strip(),
             CONF_AIJIA_REFRESH_TOKEN: str(merged.get(CONF_AIJIA_REFRESH_TOKEN) or "").strip(),
@@ -592,11 +636,13 @@ class HisenseE7NOptionsFlow(OptionsFlowWithReload):
         volume_up = self._data.get(CONF_VOLUME_UP_BUTTON) or "—"
         volume_down = self._data.get(CONF_VOLUME_DOWN_BUTTON) or "—"
         ocr_url = self._data.get(CONF_OCR_URL)
+        match_url = self._data.get(CONF_MATCH_URL)
         return {
             "power_on": str(power_on),
             "source_count": str(len(names)),
             "source_names": ", ".join(names) if names else "—",
             "ocr": ocr_url if isinstance(ocr_url, str) and ocr_url else "—",
+            "mute_match": match_url if isinstance(match_url, str) and match_url else "—",
             "volume_up": str(volume_up),
             "volume_down": str(volume_down),
             "host": str(self._data.get(CONF_HOST) or "—"),
@@ -626,6 +672,7 @@ class HisenseE7NOptionsFlow(OptionsFlowWithReload):
                 cleaned.get(CONF_SOURCE_KEY_DELAY, DEFAULT_SOURCE_KEY_DELAY)
             ),
             **saved_ocr_options(cleaned),
+            **saved_match_options(cleaned),
         }
 
     def _reset_source_seq(self) -> None:
@@ -779,15 +826,7 @@ class HisenseE7NOptionsFlow(OptionsFlowWithReload):
         self._reset_source_seq()
         return self.async_show_menu(
             step_id="init",
-            menu_options=[
-                "connection",
-                "power_on",
-                "volume",
-                "sources",
-                "ocr",
-                "account",
-                "save",
-            ],
+            menu_options=list(_OPTIONS_MENU),
             description_placeholders=self._menu_placeholders(),
         )
 
@@ -803,15 +842,7 @@ class HisenseE7NOptionsFlow(OptionsFlowWithReload):
         if errors:
             return self.async_show_menu(
                 step_id="init",
-                menu_options=[
-                    "connection",
-                    "power_on",
-                    "volume",
-                    "sources",
-                    "ocr",
-                    "account",
-                    "save",
-                ],
+                menu_options=list(_OPTIONS_MENU),
                 description_placeholders=self._menu_placeholders(),
             )
         self._persist_aijia_entry_data()
@@ -867,6 +898,69 @@ class HisenseE7NOptionsFlow(OptionsFlowWithReload):
             vol.Required(CONF_OCR_POWER_ON_DELAY, default=power_delay): delay_field,
         }
         return self._show_form("ocr", schema, errors=errors)
+
+    async def async_step_mute(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        self._ensure_draft()
+        errors: dict[str, str] = {}
+        current_url = self._data.get(CONF_MATCH_URL)
+        current_url_s = current_url if isinstance(current_url, str) else ""
+        template = normalize_match_template(self._data.get(CONF_MATCH_TEMPLATE))
+        threshold = parse_match_threshold(
+            self._data.get(CONF_MATCH_THRESHOLD), DEFAULT_MATCH_THRESHOLD
+        )
+        delay = parse_match_delay(self._data.get(CONF_MATCH_DELAY), DEFAULT_MATCH_DELAY)
+        if user_input is not None:
+            if self._wants_back(user_input):
+                return await self.async_step_init()
+            try:
+                url = normalize_match_url(user_input.get(CONF_MATCH_URL))
+            except ValueError:
+                errors[CONF_MATCH_URL] = "match_url_invalid"
+                current_url_s = (
+                    user_input.get(CONF_MATCH_URL)
+                    if isinstance(user_input.get(CONF_MATCH_URL), str)
+                    else current_url_s
+                )
+            else:
+                self._data[CONF_MATCH_URL] = url
+                self._data[CONF_MATCH_TEMPLATE] = normalize_match_template(
+                    user_input.get(CONF_MATCH_TEMPLATE)
+                )
+                self._data[CONF_MATCH_THRESHOLD] = parse_match_threshold(
+                    user_input.get(CONF_MATCH_THRESHOLD), DEFAULT_MATCH_THRESHOLD
+                )
+                self._data[CONF_MATCH_DELAY] = parse_match_delay(
+                    user_input.get(CONF_MATCH_DELAY), DEFAULT_MATCH_DELAY
+                )
+                return await self.async_step_init()
+        schema: dict[Any, Any] = {
+            vol.Optional(CONF_MATCH_URL, default=current_url_s): TextSelector(
+                TextSelectorConfig(type="text")
+            ),
+            vol.Required(CONF_MATCH_TEMPLATE, default=template): TextSelector(
+                TextSelectorConfig(type="text")
+            ),
+            vol.Required(CONF_MATCH_THRESHOLD, default=threshold): NumberSelector(
+                NumberSelectorConfig(
+                    min=0,
+                    max=1,
+                    step=0.01,
+                    mode=NumberSelectorMode.BOX,
+                )
+            ),
+            vol.Required(CONF_MATCH_DELAY, default=delay): NumberSelector(
+                NumberSelectorConfig(
+                    min=0,
+                    max=MAX_MATCH_DELAY,
+                    step=0.1,
+                    mode=NumberSelectorMode.BOX,
+                    unit_of_measurement="s",
+                )
+            ),
+        }
+        return self._show_form("mute", schema, errors=errors)
 
     def _persist_aijia_entry_data(self) -> None:
         entry = self._entry()
