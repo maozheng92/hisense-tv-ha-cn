@@ -322,6 +322,7 @@ class HisenseTvHub(DataUpdateCoordinator[TvState]):
             await self.async_toggle_mute()
             return
         await self.client.async_send_key(key)
+        self.client.schedule_mqtt_reconnect()
 
     async def async_volume_step(self, delta: int) -> None:
         """LAN KEY_VOLUME*, then crop the OSD and read it with RapidOCR.
@@ -340,17 +341,14 @@ class HisenseTvHub(DataUpdateCoordinator[TvState]):
             self._pending_speaker_steps += burst
             self._cancel_volume_ocr_task()
             self._ensure_speaker_volume_worker()
+            self.client.schedule_mqtt_reconnect()
             return
         key = KEY_VOLUMEUP if delta > 0 else KEY_VOLUMEDOWN
         await self.client.async_send_key(key)
-        result = await self.async_refresh_volume_from_ocr()
-        if (
-            mode_before == AUDIO_EARC
-            and result is not None
-            and result.missed
-        ):
-            await self._async_press_volume_backup(delta)
-            await self.async_refresh_volume_from_ocr()
+        self.client.schedule_mqtt_reconnect()
+        # eARC calibration screenshots can take tens of seconds. Return after
+        # the key so the next remote.send_command can run.
+        self._schedule_volume_feedback(delta, mode_before)
 
     async def async_set_speaker_volume(self, target: int) -> None:
         """Coalesce built-in speaker slider moves and chase the latest target."""
@@ -743,16 +741,42 @@ class HisenseTvHub(DataUpdateCoordinator[TvState]):
             return self.mute_matched
         return bool(self.tv.muted)
 
+    def _schedule_volume_feedback(self, delta: int, mode_before: str) -> None:
+        self._create_background_task(self._async_volume_feedback(delta, mode_before))
+
+    async def _async_volume_feedback(self, delta: int, mode_before: str) -> None:
+        """Crop the volume OSD after the keys, and retry eARC once on a miss."""
+        try:
+            result = await self.async_refresh_volume_from_ocr()
+            if (
+                mode_before == AUDIO_EARC
+                and result is not None
+                and result.missed
+            ):
+                await self._async_press_volume_backup(delta)
+                await self.async_refresh_volume_from_ocr()
+        except Exception:  # noqa: BLE001 — feedback must not break the next key
+            _LOGGER.exception("TV %s volume feedback failed", self.client.host)
+
+    def _schedule_mute_match(self) -> None:
+        self._create_background_task(self._async_mute_feedback())
+
+    async def _async_mute_feedback(self) -> None:
+        try:
+            await self.async_refresh_mute_from_match()
+        except Exception:  # noqa: BLE001
+            _LOGGER.exception("TV %s mute feedback failed", self.client.host)
+
     async def async_toggle_mute(self) -> None:
         """Send KEY_MUTE, then screenshot and match the mute icon."""
         await self.client.async_toggle_mute()
-        await self.async_refresh_mute_from_match()
+        self._schedule_mute_match()
 
     async def async_set_mute(self, mute: bool) -> None:
         """Mute or unmute, then screenshot so OpenCV can confirm the icon."""
         if self.reported_muted != mute:
             await self.client.async_toggle_mute()
-        await self.async_refresh_mute_from_match()
+        self._schedule_mute_match()
 
     async def async_refresh_mute_from_match(
         self, *, delay: float | None = None, generation: int | None = None

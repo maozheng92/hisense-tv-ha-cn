@@ -169,11 +169,13 @@ def test_remote_entity_matches_tcl_unnamed_device() -> None:
     assert "mdi:remote" not in text
     assert "PARALLEL_UPDATES = 1" in text
     assert "Confirm" in text or "Sony IRCC" in text
+    assert "def available" in text
+    assert "return True" in text.split("def available", 1)[1].split("def is_on", 1)[0]
 
 
-def test_version_is_1_30_2() -> None:
+def test_version_is_1_30_3() -> None:
     manifest = _load("manifest.json")
-    assert manifest["version"] == "1.30.2"
+    assert manifest["version"] == "1.30.3"
     assert not (_ROOT / "www").exists()
     assert not (_ROOT / "select.py").exists()
 
@@ -220,7 +222,11 @@ def test_media_player_matches_sony_braviatv() -> None:
         "async def async_set_speaker_volume", 1
     )[0]
     assert "async_send_key" in step
-    assert "_async_press_volume_backup" in step
+    feedback = hub.split("async def _async_volume_feedback", 1)[1].split(
+        "def _schedule_mute_match", 1
+    )[0]
+    assert "_async_press_volume_backup" in feedback
+    assert "_schedule_volume_feedback" in step
     assert "volume_up_button if delta" not in step
     assert "current_app, names" not in text
     hub = (_ROOT / "hub.py").read_text(encoding="utf-8")

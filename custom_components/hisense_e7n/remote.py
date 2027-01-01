@@ -78,6 +78,13 @@ class HisenseTvRemote(HisenseTvEntity, RemoteEntity):
         self.hub.remote_entity_id = self.entity_id
 
     @property
+    def available(self) -> bool:
+        # Home Assistant drops remote.send_command when the entity is
+        # unavailable, with no error. LAN keys still work while MQTT is
+        # down, so the remote stays callable and a failed send raises.
+        return True
+
+    @property
     def is_on(self) -> bool:
         return self.hub.tv.available
 
@@ -111,7 +118,10 @@ class HisenseTvRemote(HisenseTvEntity, RemoteEntity):
             or kwargs.get("delay_secs")
             or DEFAULT_DELAY_SECS
         )
-        names = list(command)
+        if isinstance(command, str):
+            names = [command]
+        else:
+            names = [str(item) for item in command]
         with tv_errors():
             first = True
             for _ in range(max(1, repeats)):

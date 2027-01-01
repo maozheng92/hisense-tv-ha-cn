@@ -198,6 +198,9 @@ class _FakeClient:
     def add_listener(self, _cb) -> None:
         return None
 
+    def schedule_mqtt_reconnect(self) -> None:
+        return None
+
     async def async_send_key(self, key: str) -> None:
         self.sent_keys.append(key)
 

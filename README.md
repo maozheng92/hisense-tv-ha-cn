@@ -23,7 +23,7 @@ custom_components/hisense_e7n/   # 本仓库
 
 ## `remote.send_command`
 
-遥控器实体与官方 Sony Bravia 一样挂在同一设备下、实体名跟设备名。爱家遥控页上的键**不会**建成 `button` 实体。一律发到本集成的 `remote` 实体（Universal Remote Card 可用；实体属性 `commands` 是爱家遥控页那一组）。iOS 控制中心遥控器由 **media_player**（`device_class: tv`）提供：方向键 / 确认 / 返回 / 主页走 `homekit_tv_remote_key_pressed`。不要把 `remote.*` 再加进 HomeKit。
+遥控器实体与官方 Sony Bravia 一样挂在同一设备下、实体名跟设备名。MQTT 短暂断开时 `remote` 仍保持可调用，`remote.send_command` 会继续发键；按键发出后音量截图在后台校准。爱家遥控页上的键**不会**建成 `button` 实体。一律发到本集成的 `remote` 实体（Universal Remote Card 可用；实体属性 `commands` 是爱家遥控页那一组）。iOS 控制中心遥控器由 **media_player**（`device_class: tv`）提供：方向键 / 确认 / 返回 / 主页走 `homekit_tv_remote_key_pressed`。不要把 `remote.*` 再加进 HomeKit。
 
 ```yaml
 action: remote.send_command

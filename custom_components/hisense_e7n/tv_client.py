@@ -241,6 +241,7 @@ class HisenseTvClient:
         self._mqtt_epoch = 0
         self._offline_timer: threading.Timer | None = None
         self._offline_lock = threading.Lock()
+        self._reconnect_task: asyncio.Task[None] | None = None
 
     @property
     def creds(self) -> MqttCredentials | None:
@@ -541,6 +542,7 @@ class HisenseTvClient:
         self.state.power_on = False
         self._control_warmup = True
         self._notify()
+        self.schedule_mqtt_reconnect()
 
     def _on_disconnect(self, client: mqtt.Client, userdata: Any, *args: Any, **kwargs: Any) -> None:
         reason_code: Any = 0
@@ -557,6 +559,7 @@ class HisenseTvClient:
         # Volume +/- hits LAN remoter 7778; that can drop MQTT 36669 briefly.
         # Flipping power_on here makes media_player go on→off→on.
         self._schedule_offline(self._mqtt_epoch)
+        self.schedule_mqtt_reconnect()
 
     def _on_message(self, client: mqtt.Client, userdata: Any, message: mqtt.MQTTMessage) -> None:
         try:
@@ -746,6 +749,54 @@ class HisenseTvClient:
         self.attach_loop(loop)
         self._connected_event = asyncio.Event()
         return await loop.run_in_executor(None, self.connect_blocking)
+
+    def schedule_mqtt_reconnect(self) -> None:
+        """Bring MQTT back after a drop so later keys still have a broker."""
+        if self._stop.is_set() or (self._mqtt_socket_up() and self.state.available):
+            return
+        loop = self._loop
+        if loop is None:
+            return
+        loop.call_soon_threadsafe(self._ensure_reconnect_task)
+
+    def _ensure_reconnect_task(self) -> None:
+        task = self._reconnect_task
+        if task is not None and not task.done():
+            return
+        self._reconnect_task = asyncio.create_task(self._async_reconnect_loop())
+
+    def _mqtt_socket_up(self) -> bool:
+        client = self._client
+        if client is None:
+            return False
+        check = getattr(client, "is_connected", None)
+        if callable(check):
+            try:
+                return bool(check())
+            except Exception:  # noqa: BLE001
+                return False
+        return bool(self.state.available)
+
+    async def _async_reconnect_loop(self) -> None:
+        for delay in (MQTT_DISCONNECT_GRACE, 5.0, 8.0, 13.0, 21.0):
+            await asyncio.sleep(delay)
+            if self._stop.is_set():
+                return
+            if self._mqtt_socket_up():
+                if not self.state.available:
+                    self.state.available = True
+                    self.state.power_on = True
+                    self._notify()
+                return
+            if self._client is not None:
+                await asyncio.get_running_loop().run_in_executor(None, self._stop_client)
+            if self._stop.is_set():
+                return
+            try:
+                await self.async_connect()
+                return
+            except (ConnectionError, OSError, RuntimeError) as err:
+                _LOGGER.debug("MQTT reconnect to %s failed: %s", self.host, err)
 
     def disconnect_blocking(self) -> None:
         self._stop.set()
@@ -1324,6 +1375,10 @@ class HisenseTvClient:
 
     async def async_disconnect(self) -> None:
         loop = asyncio.get_running_loop()
+        task = self._reconnect_task
+        self._reconnect_task = None
+        if task is not None:
+            task.cancel()
         ble = self.ble
         self.ble = None
         if ble is not None:
