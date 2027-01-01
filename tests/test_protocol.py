@@ -418,6 +418,35 @@ def test_volume_step_lan_miss_does_not_mqtt(proto_client, monkeypatch) -> None:
     assert client.state.volume == 5
 
 
+def test_speaker_volume_key_uses_fast_gap_and_retries_once(
+    proto_client, monkeypatch
+) -> None:
+    client = proto_client.HisenseTvClient("127.0.0.1", uuid="aa:bb:cc:dd:ee:ff")
+    client.state.volume = 10
+    client.state.volume_type = 0
+    client._control_warmup = False
+    client._last_remoter_ok_at = 10_000.0
+    client._last_volume_deliver_at = time.monotonic()
+    pauses: list[float] = []
+    attempts: list[str] = []
+
+    def flaky_send(_host, key, **_kwargs):
+        attempts.append(key)
+        return None if len(attempts) == 1 else 200
+
+    monkeypatch.setattr(proto_client, "remoter_reachable", lambda host, **kwargs: True)
+    monkeypatch.setattr(proto_client, "send_local_key", flaky_send)
+    assert (
+        client.send_speaker_volume_key(
+            "KEY_VOLUMEUP", pause=lambda delay: pauses.append(delay)
+        )
+        is True
+    )
+    assert attempts == ["KEY_VOLUMEUP", "KEY_VOLUMEUP"]
+    assert all(p < 0.5 for p in pauses)
+    assert client.state.volume == 11
+
+
 def test_set_volume_steps_via_keys(proto_client, proto_credentials, monkeypatch) -> None:
     client = proto_client.HisenseTvClient("127.0.0.1", uuid="aa:bb:cc:dd:ee:ff")
     client._creds = proto_credentials.generate_dynamic_credentials(

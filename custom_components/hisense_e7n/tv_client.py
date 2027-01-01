@@ -39,6 +39,8 @@ from .const import (
     VOLUME_CEC_GAP,
     VOLUME_KEY_IDLE_WARMUP,
     VOLUME_KEY_PAUSE,
+    VOLUME_SPEAKER_GAP,
+    VOLUME_SPEAKER_RETRIES,
     VOLUME_TYPE_ARC,
     VOLUME_TYPE_MUTE,
     VOLUME_UNKNOWN_FLOOR_STEPS,
@@ -1071,39 +1073,55 @@ class HisenseTvClient:
         key: str,
         *,
         pause: Callable[[float], None] = time.sleep,
+        gap: float = VOLUME_CEC_GAP,
+        retries: int = 0,
     ) -> bool:
-        """One media_player +/- step: a single LAN KEY_VOLUME, paced for CEC.
+        """One media_player +/- step: a single LAN KEY_VOLUME, paced by output mode.
 
         User: MQTT cannot control volume — use LAN. Dual MQTT+LAN (15:51)
         flooded CEC. 1.22.9 retried LAN when volumechange was silent; both
-        keys landed and volume jumped two steps — that retry is gone.
-
-        1. Wait ``VOLUME_CEC_GAP`` since the last KEY (0.9s).
-        2. Deliver **one** ``KEY_VOLUME*`` via LAN remoter (7778/7779).
-        3. Never MQTT ``sendkey`` / ``changevolume`` on this path.
-
-        No ``VOLUME_SET`` slider.
+        keys landed and volume jumped two steps — eARC keeps ``retries=0`` and
+        ``gap=VOLUME_CEC_GAP`` (0.9s). Built-in speakers pass a shorter gap
+        and a single LAN retry on transient HTTP drops.
         """
         name = normalize_key(key)
         if name not in {KEY_VOLUMEUP, KEY_VOLUMEDOWN}:
             raise ValueError(f"not a volume key: {key}")
         delta = 1 if name == KEY_VOLUMEUP else -1
-        gap = max(0.0, float(VOLUME_CEC_GAP))
+        step_gap = max(0.0, float(gap))
+        max_retries = max(0, int(retries))
         with self._volume_lock:
             since = time.monotonic() - self._last_volume_deliver_at
-            if gap and since < gap:
-                pause(gap - since)
-                _LOGGER.info("volume step CEC pace %.2fs before LAN", gap)
+            if step_gap and since < step_gap:
+                pause(step_gap - since)
+                if step_gap >= 0.5:
+                    _LOGGER.info("volume step CEC pace %.2fs before LAN", step_gap)
 
             idle = time.monotonic() - self._last_remoter_ok_at
             if self._control_warmup or idle >= VOLUME_KEY_IDLE_WARMUP:
                 self._wait_for_remoter(pause=pause)
-            status = send_local_key(self.host, name)
-            delivered = status is not None and 200 <= status < 300
+
+            delivered = False
+            status: int | None = None
+            for attempt in range(max_retries + 1):
+                if attempt:
+                    pause(max(0.05, step_gap))
+                status = send_local_key(self.host, name)
+                delivered = status is not None and 200 <= status < 300
+                if delivered:
+                    break
+                _LOGGER.info(
+                    "volume step LAN %s missed (attempt %d/%d, status %s)",
+                    name,
+                    attempt + 1,
+                    max_retries + 1,
+                    status,
+                )
+
             if delivered:
                 self._note_remoter_ok()
                 _LOGGER.info("volume step LAN %s (status %s)", name, status)
-            else:
+            elif max_retries == 0:
                 _LOGGER.info("volume step LAN %s missed (status %s)", name, status)
 
             self._last_volume_deliver_at = time.monotonic()
@@ -1111,6 +1129,20 @@ class HisenseTvClient:
                 self._note_volume_delta(delta)
                 return True
             return False
+
+    def send_speaker_volume_key(
+        self,
+        key: str,
+        *,
+        pause: Callable[[float], None] = time.sleep,
+    ) -> bool:
+        """Fast LAN KEY_VOLUME* for built-in speakers (no 0.9s CEC throttle)."""
+        return self._send_volume_step(
+            key,
+            pause=pause,
+            gap=VOLUME_SPEAKER_GAP,
+            retries=VOLUME_SPEAKER_RETRIES,
+        )
 
     def _press_volume_key(
         self,
@@ -1322,6 +1354,11 @@ class HisenseTvClient:
 
     async def async_send_key(self, key: str) -> None:
         await asyncio.get_running_loop().run_in_executor(None, self.send_key, key)
+
+    async def async_send_speaker_volume_key(self, key: str) -> bool:
+        return await asyncio.get_running_loop().run_in_executor(
+            None, self.send_speaker_volume_key, key
+        )
 
     async def async_submit_code(self, code: str) -> None:
         await asyncio.get_running_loop().run_in_executor(None, self.submit_code, code)

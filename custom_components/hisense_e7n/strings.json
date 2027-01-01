@@ -87,12 +87,13 @@
     "step": {
       "init": {
         "title": "Hisense E7N Pro options",
-        "description": "爱家: {aijia}\nPower-on: {power_on}\nVolume +/-: {volume_up} / {volume_down}\nInput sources: {source_count}. Source OCR: {ocr}. Mute match: {mute_match}",
+        "description": "爱家: {aijia}\nPower-on: {power_on}\nVolume +/-: {volume_up} / {volume_down}\nInput sources: {source_count}. Audio outputs: {audio_output_count}. Source OCR: {ocr}. Mute match: {mute_match}",
         "menu_options": {
           "connection": "Connection",
           "power_on": "Power on",
           "volume": "Volume buttons",
           "sources": "Input sources",
+          "audio_outputs": "Audio outputs",
           "ocr": "Source OCR",
           "mute_match": "Mute match",
           "account": "爱家 account",
@@ -213,6 +214,38 @@
           "sources_done": "Back"
         }
       },
+      "audio_outputs": {
+        "title": "Audio outputs",
+        "description": "Configure the press sequence (this TV's keys and/or button entities) for switching sound_mode between 内置音箱 and HDMI eARC.\n内置音箱: {audio_speaker}\nHDMI eARC: {audio_earc}",
+        "menu_options": {
+          "audio_speaker": "Configure 内置音箱",
+          "audio_earc": "Configure HDMI eARC",
+          "audio_delete": "Delete audio output sequence",
+          "save": "Save",
+          "audio_outputs_done": "Back"
+        }
+      },
+      "audio_form": {
+        "title": "Configure audio output",
+        "description": "Audio output: {audio_name}\nCurrent sequence: {sequence}",
+        "data": {
+          "interval": "Pause between presses",
+          "edit_sequence": "Replace press sequence"
+        },
+        "data_description": {
+          "interval": "Seconds to wait after each press except the last.",
+          "edit_sequence": "Turn on to pick TV keys or button entities again and set how many times each is pressed."
+        },
+        "submit": "Submit"
+      },
+      "audio_delete": {
+        "title": "Delete audio output sequence",
+        "description": "Clear the saved press sequence for an audio output. This cannot be undone after Save.",
+        "data": {
+          "name": "Audio output"
+        },
+        "submit": "Submit"
+      },
       "source_add": {
         "title": "Add input source",
         "description": "Name the input first. Next you choose this TV's keys or button entities, then how many times to press each one.",
@@ -268,12 +301,14 @@
       },
       "source_seq_pick": {
         "title": "Choose presses",
-        "description": "Using {kind}. Current sequence: {sequence}\nPick items in the order they should be sent. Next you will set how many times each one is pressed.",
+        "description": "Using {kind}. Current sequence: {sequence}\nPick items in order (each item once per group; turn on Add another group on the next screen for non-adjacent repeats), or type the full sequence directly below (e.g. down, right, down).",
         "data": {
-          "actions": "Items"
+          "actions": "Items",
+          "sequence_text": "Ordered sequence (allows repeats, e.g. down, right, down)"
         },
         "data_description": {
-          "actions": "Drag to reorder. Each item is listed once; repeats are set on the next screen."
+          "actions": "Drag to reorder. Each item is listed once; repeats are set on the next screen.",
+          "sequence_text": "Optional. Enter keys or button.* entity IDs in exact order separated by commas or spaces (supports Chinese/English key names and *N repeats such as down*2, right, down). When filled, this sequence is saved directly."
         },
         "submit": "Submit"
       },

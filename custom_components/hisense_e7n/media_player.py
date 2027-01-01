@@ -183,8 +183,10 @@ class HisenseTvMediaPlayer(HisenseTvEntity, RestoreEntity, MediaPlayerEntity):
 
     @property
     def volume_level(self) -> float | None:
-        if self.hub.speaker_mode and self.hub.speaker_volume is not None:
-            return max(0.0, min(1.0, self.hub.speaker_volume / 100.0))
+        if self.hub.speaker_mode:
+            level = self.hub.reported_speaker_volume
+            if level is not None:
+                return max(0.0, min(1.0, level / 100.0))
         volume = self.hub.tv.volume
         if volume is None:
             return None
@@ -502,6 +504,14 @@ class HisenseTvMediaPlayer(HisenseTvEntity, RestoreEntity, MediaPlayerEntity):
         if current:
             attrs["source"] = current
         attrs["audio_output"] = self.hub.audio_output
+        attrs["audio_outputs"] = [
+            {
+                "name": item["name"],
+                "keys": list(item.get("keys") or []),
+                "buttons": list(item.get("buttons") or item.get("keys") or []),
+            }
+            for item in self.hub.audio_outputs
+        ]
         if self.hub.ocr_url:
             attrs["source_ocr"] = list(self.hub.ocr_texts)
             attrs["volume_ocr"] = list(self.hub.volume_ocr_texts)

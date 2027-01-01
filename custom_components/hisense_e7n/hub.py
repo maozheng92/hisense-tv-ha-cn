@@ -85,6 +85,7 @@ from .volume_ocr import (
     AUDIO_OUTPUTS,
     AUDIO_SPEAKER,
     SPEAKER_SMALL_BURST,
+    SPEAKER_TARGET_COALESCE_DELAY,
     VOLUME_OCR_DELAY,
     VolumeOcr,
     crop_volume_osd,
@@ -141,6 +142,7 @@ class HisenseTvHub(DataUpdateCoordinator[TvState]):
         self.volume_up_button: str | None = None
         self.volume_down_button: str | None = None
         self.custom_sources: list[dict] = []
+        self.audio_outputs: list[dict] = []
         self.source_key_delay = DEFAULT_SOURCE_KEY_DELAY
         self.selected_source: str | None = None
         self.ocr_texts: list[str] = []
@@ -166,6 +168,11 @@ class HisenseTvHub(DataUpdateCoordinator[TvState]):
         self._ocr_gen = 0
         self._mute_gen = 0
         self._volume_ocr_gen = 0
+        self._pending_speaker_target: int | None = None
+        self._pending_speaker_steps = 0
+        self._speaker_target_updated_at = 0.0
+        self._speaker_volume_task: asyncio.Task[None] | None = None
+        self._volume_ocr_task: asyncio.Task[None] | None = None
         self._was_available = False
         client.add_listener(self._on_client_state)
 
@@ -241,6 +248,65 @@ class HisenseTvHub(DataUpdateCoordinator[TvState]):
     def speaker_mode(self) -> bool:
         return self.audio_output == AUDIO_SPEAKER
 
+    @property
+    def reported_speaker_volume(self) -> int | None:
+        """Slider target while moving, else the tracked/calibrated speaker level."""
+        if self._pending_speaker_target is not None:
+            return int(self._pending_speaker_target)
+        return self.speaker_volume
+
+    def async_shutdown(self) -> None:
+        """Cancel background volume/OCR tasks on entry unload."""
+        self._cancel_speaker_volume_work()
+        self._cancel_volume_ocr_task()
+
+    def _cancel_speaker_volume_work(self) -> None:
+        self._pending_speaker_target = None
+        self._pending_speaker_steps = 0
+        task = self._speaker_volume_task
+        self._speaker_volume_task = None
+        if task is not None and not task.done():
+            task.cancel()
+
+    def _cancel_volume_ocr_task(self) -> None:
+        self._volume_ocr_gen += 1
+        task = self._volume_ocr_task
+        self._volume_ocr_task = None
+        if task is not None and not task.done():
+            task.cancel()
+
+    def _create_background_task(self, coro: Any) -> asyncio.Task[Any]:
+        if self.hass is not None and hasattr(self.hass, "async_create_task"):
+            return self.hass.async_create_task(coro)
+        return asyncio.create_task(coro)
+
+    def _ensure_speaker_volume_worker(self) -> asyncio.Task[None]:
+        task = self._speaker_volume_task
+        if task is not None and not task.done():
+            return task
+        task = self._create_background_task(self._async_run_speaker_volume_worker())
+        self._speaker_volume_task = task
+        return task
+
+    def _schedule_volume_ocr(self, *, delay: float = VOLUME_OCR_DELAY) -> None:
+        if not self.ocr_url:
+            return
+        self._cancel_volume_ocr_task()
+        generation = self._volume_ocr_gen
+
+        async def _runner() -> None:
+            try:
+                await self.async_refresh_volume_from_ocr(
+                    delay=delay, generation=generation
+                )
+            except asyncio.CancelledError:
+                return
+            finally:
+                if self._volume_ocr_task is asyncio.current_task():
+                    self._volume_ocr_task = None
+
+        self._volume_ocr_task = self._create_background_task(_runner())
+
     async def async_send_key(self, key: str) -> None:
         name = normalize_key(key)
         if name == KEY_VOLUMEUP:
@@ -261,55 +327,216 @@ class HisenseTvHub(DataUpdateCoordinator[TvState]):
     async def async_volume_step(self, delta: int) -> None:
         """LAN KEY_VOLUME*, then crop the OSD and read it with RapidOCR.
 
+        Built-in speakers queue bursts onto the fast speaker worker so rapid
+        +/- clicks accumulate instead of blocking on OCR or 0.9s CEC pacing.
         Configured volume buttons are only a backup: in HDMI eARC mode, if
         the crop has neither ``HDMI eARC`` nor a level, press that button once.
         """
         mode_before = self.audio_output
         if mode_before == AUDIO_SPEAKER:
-            # One up/down is a change of 1, which is under 3: send 3 keys,
-            # then calibrate from the cropped OSD.
-            await self._async_send_volume_keys(delta, SPEAKER_SMALL_BURST)
-        else:
-            key = KEY_VOLUMEUP if delta > 0 else KEY_VOLUMEDOWN
-            await self.client.async_send_key(key)
+            # One up/down is a change of 1, which is under 3: enqueue 3 keys
+            # (accumulating rapid presses) and calibrate in the background.
+            burst = SPEAKER_SMALL_BURST if delta > 0 else -SPEAKER_SMALL_BURST
+            self._pending_speaker_target = None
+            self._pending_speaker_steps += burst
+            self._cancel_volume_ocr_task()
+            self._ensure_speaker_volume_worker()
+            self.client.schedule_mqtt_reconnect()
+            return
+        key = KEY_VOLUMEUP if delta > 0 else KEY_VOLUMEDOWN
+        await self.client.async_send_key(key)
         self.client.schedule_mqtt_reconnect()
-        # Calibration screenshots can take tens of seconds. Return after the
-        # keys so the next remote.send_command can run.
+        # eARC calibration screenshots can take tens of seconds. Return after
+        # the key so the next remote.send_command can run.
         self._schedule_volume_feedback(delta, mode_before)
 
     async def async_set_speaker_volume(self, target: int) -> None:
-        """Move built-in speaker volume with LAN steps, then confirm by OCR."""
+        """Coalesce built-in speaker slider moves and chase the latest target."""
         if not self.speaker_mode:
             raise HomeAssistantError("HDMI eARC 模式没有音量滑块")
         level = max(0, min(100, int(target)))
-        current = self._speaker_level()
-        if current is None:
-            # One key brings up the volume OSD so OCR can read the level.
-            await self._async_send_volume_keys(1, 1)
-            probed = await self.async_refresh_volume_from_ocr()
-            current = self._level_from_ocr(probed)
-            if current is None:
-                raise HomeAssistantError("还没有识别到内置音箱音量")
-        delta = level - int(current)
-        kind = speaker_adjust_kind(delta)
-        if kind == "none":
-            await self.async_refresh_volume_from_ocr()
-            return
-        if kind in {"burst", "exact"}:
-            count = SPEAKER_SMALL_BURST if kind == "burst" else abs(delta)
-            await self._async_send_volume_keys(delta, count)
-            await self.async_refresh_volume_from_ocr()
-            return
-        # Change is greater than 3: one key, read the level, then the rest.
-        await self._async_send_volume_keys(delta, 1)
-        probed = await self.async_refresh_volume_from_ocr()
-        measured = self._level_from_ocr(probed)
-        if measured is None:
-            measured = int(current) + (1 if delta > 0 else -1)
-        remaining = level - int(measured)
-        if remaining:
-            await self._async_send_volume_keys(remaining, abs(remaining))
-        await self.async_refresh_volume_from_ocr()
+        if self._speaker_level() is None and not self.ocr_url:
+            raise HomeAssistantError("还没有识别到内置音箱音量")
+        self._pending_speaker_steps = 0
+        self._pending_speaker_target = level
+        self._speaker_target_updated_at = time.monotonic()
+        self._cancel_volume_ocr_task()
+        self._ensure_speaker_volume_worker()
+
+    async def _async_send_speaker_key(self, direction: int) -> bool:
+        step_dir = 1 if direction > 0 else -1
+        key = KEY_VOLUMEUP if step_dir > 0 else KEY_VOLUMEDOWN
+        delivered = await self.client.async_send_speaker_volume_key(key)
+        if delivered:
+            base = self._speaker_level()
+            if base is not None:
+                self.speaker_volume = max(0, min(100, base + step_dir))
+                self.client.state.volume = self.speaker_volume
+            self.async_set_updated_data(self.client.state)
+        return delivered
+
+    async def _async_run_speaker_volume_worker(self) -> None:
+        """Drain queued speaker steps / latest slider target, then calibrate."""
+        sent_any = False
+        probed_this_run = False
+        try:
+            while self.speaker_mode and (
+                self._pending_speaker_steps != 0
+                or self._pending_speaker_target is not None
+            ):
+                if self._pending_speaker_steps != 0:
+                    step_dir = 1 if self._pending_speaker_steps > 0 else -1
+                    self._pending_speaker_steps -= step_dir
+                    delivered = await self._async_send_speaker_key(step_dir)
+                    if delivered:
+                        sent_any = True
+                    else:
+                        _LOGGER.warning(
+                            "TV %s speaker volume step %s failed; stopping queued burst",
+                            self.client.host,
+                            "up" if step_dir > 0 else "down",
+                        )
+                        self._pending_speaker_steps = 0
+                    continue
+
+                # Coalesce rapid slider drags into the latest target.
+                while (
+                    self.speaker_mode
+                    and self._pending_speaker_steps == 0
+                    and self._pending_speaker_target is not None
+                ):
+                    wait = SPEAKER_TARGET_COALESCE_DELAY - (
+                        time.monotonic() - self._speaker_target_updated_at
+                    )
+                    if wait <= 0:
+                        break
+                    await asyncio.sleep(wait)
+
+                if (
+                    not self.speaker_mode
+                    or self._pending_speaker_steps != 0
+                    or self._pending_speaker_target is None
+                ):
+                    continue
+
+                target = self._pending_speaker_target
+                current = self._speaker_level()
+                if current is None:
+                    delivered = await self._async_send_speaker_key(1)
+                    if delivered:
+                        sent_any = True
+                    probed = await self.async_refresh_volume_from_ocr()
+                    probed_this_run = True
+                    current = self._level_from_ocr(probed)
+                    if current is None:
+                        _LOGGER.warning(
+                            "TV %s could not determine built-in speaker volume via OCR",
+                            self.client.host,
+                        )
+                        if self._pending_speaker_target == target:
+                            self._pending_speaker_target = None
+                        break
+                    if (
+                        not self.speaker_mode
+                        or self._pending_speaker_steps != 0
+                        or self._pending_speaker_target is None
+                    ):
+                        continue
+                    target = self._pending_speaker_target
+
+                delta = target - int(current)
+                kind = speaker_adjust_kind(delta)
+                if kind == "none":
+                    if self._pending_speaker_target == target:
+                        self._pending_speaker_target = None
+                    if not sent_any:
+                        self._schedule_volume_ocr()
+                    continue
+
+                if not probed_this_run and kind in {"burst", "exact"}:
+                    count = SPEAKER_SMALL_BURST if kind == "burst" else abs(delta)
+                    step_dir = 1 if delta > 0 else -1
+                    interrupted = False
+                    for _ in range(count):
+                        if (
+                            not self.speaker_mode
+                            or self._pending_speaker_steps != 0
+                            or self._pending_speaker_target != target
+                        ):
+                            interrupted = True
+                            break
+                        delivered = await self._async_send_speaker_key(step_dir)
+                        if delivered:
+                            sent_any = True
+                        else:
+                            _LOGGER.warning(
+                                "TV %s speaker volume key failed while moving to %s",
+                                self.client.host,
+                                target,
+                            )
+                            self._pending_speaker_target = None
+                            interrupted = True
+                            break
+                    if not interrupted and self._pending_speaker_target == target:
+                        self._pending_speaker_target = None
+                    continue
+
+                # Change > 3: probe once per active adjustment burst if OCR is enabled,
+                # then chase the latest target step by step.
+                if not probed_this_run and self.ocr_url:
+                    step_dir = 1 if delta > 0 else -1
+                    delivered = await self._async_send_speaker_key(step_dir)
+                    if delivered:
+                        sent_any = True
+                    else:
+                        _LOGGER.warning(
+                            "TV %s speaker volume probe key failed",
+                            self.client.host,
+                        )
+                        self._pending_speaker_target = None
+                        break
+                    probed_this_run = True
+                    await self.async_refresh_volume_from_ocr()
+                    continue
+
+                # Chase remaining steps toward the latest target one key at a time.
+                while (
+                    self.speaker_mode
+                    and self._pending_speaker_steps == 0
+                    and self._pending_speaker_target is not None
+                ):
+                    latest = self._pending_speaker_target
+                    level_now = self._speaker_level()
+                    if level_now is None:
+                        break
+                    remaining = latest - int(level_now)
+                    if remaining == 0:
+                        self._pending_speaker_target = None
+                        break
+                    step_dir = 1 if remaining > 0 else -1
+                    delivered = await self._async_send_speaker_key(step_dir)
+                    if delivered:
+                        sent_any = True
+                    else:
+                        _LOGGER.warning(
+                            "TV %s speaker volume key failed at %s -> %s",
+                            self.client.host,
+                            level_now,
+                            latest,
+                        )
+                        self._pending_speaker_target = None
+                        break
+        except asyncio.CancelledError:
+            raise
+        finally:
+            if self._speaker_volume_task is asyncio.current_task():
+                self._speaker_volume_task = None
+            if not self.speaker_mode:
+                self._pending_speaker_target = None
+                self._pending_speaker_steps = 0
+            self.async_set_updated_data(self.client.state)
+        if sent_any and self.speaker_mode:
+            self._schedule_volume_ocr()
 
     def _speaker_level(self) -> int | None:
         if self.speaker_volume is not None:
@@ -324,29 +551,55 @@ class HisenseTvHub(DataUpdateCoordinator[TvState]):
         return self._speaker_level()
 
     async def _async_send_volume_keys(self, delta: int, count: int) -> None:
-        key = KEY_VOLUMEUP if delta > 0 else KEY_VOLUMEDOWN
+        step_dir = 1 if delta > 0 else -1
         for _ in range(max(0, int(count))):
-            await self.client.async_send_key(key)
+            if not await self._async_send_speaker_key(step_dir):
+                break
 
     async def async_select_audio_output(self, mode: str) -> None:
-        """Switch 内置音箱 or HDMI eARC."""
+        """Switch 内置音箱 or HDMI eARC using its configured button sequence."""
         if mode not in AUDIO_OUTPUTS:
             raise HomeAssistantError(f"未知音源 {mode}")
-        await self.client.async_select_audio_output(mode)
+        custom = find_custom_source(self.audio_outputs, mode)
+        if custom is None:
+            raise HomeAssistantError(
+                f"未配置「{mode}」的切换按键序列，请在集成选项「音源」中配置"
+            )
+        actions = source_actions(custom)
+        if not actions:
+            raise HomeAssistantError(
+                f"「{mode}」没有配置任何按键，请在集成选项「音源」中配置"
+            )
+        delay = source_key_delay(custom, self.source_key_delay)
+        self._cancel_speaker_volume_work()
+        self._cancel_volume_ocr_task()
+        try:
+            await self._async_run_action_sequence(actions, delay=delay)
+        except HomeAssistantError:
+            raise
+        except (RuntimeError, ConnectionError, OSError) as err:
+            raise HomeAssistantError(str(err) or f"无法切换音源到 {mode}") from err
         self.audio_output_override = mode
         self.volume_ocr = None
         if mode == AUDIO_EARC:
             self.speaker_volume = None
         self.async_set_updated_data(self.client.state)
 
-    async def async_refresh_volume_from_ocr(self) -> VolumeOcr | None:
+    async def async_refresh_volume_from_ocr(
+        self,
+        *,
+        delay: float = VOLUME_OCR_DELAY,
+        generation: int | None = None,
+    ) -> VolumeOcr | None:
         """Screenshot, crop the volume pill, and POST the crop to RapidOCR."""
         url = self.ocr_url
         if not url:
             return None
-        self._volume_ocr_gen += 1
-        generation = self._volume_ocr_gen
-        await asyncio.sleep(VOLUME_OCR_DELAY)
+        if generation is None:
+            self._volume_ocr_gen += 1
+            generation = self._volume_ocr_gen
+        if delay > 0:
+            await asyncio.sleep(delay)
         if generation != self._volume_ocr_gen:
             return None
         try:
@@ -359,17 +612,21 @@ class HisenseTvHub(DataUpdateCoordinator[TvState]):
         if generation != self._volume_ocr_gen:
             return None
         result = parse_volume_ocr(texts)
-        self.volume_ocr = result
         self.volume_ocr_texts = list(result.texts)
-        self.audio_output_override = result.mode
-        if result.mode == AUDIO_SPEAKER and result.level is not None:
-            self.speaker_volume = result.level
-            self.client.state.volume = result.level
+        if not result.missed:
+            self.volume_ocr = result
+            self.audio_output_override = result.mode
+            if result.mode == AUDIO_SPEAKER and result.level is not None:
+                self.speaker_volume = result.level
+                self.client.state.volume = result.level
+            elif result.mode == AUDIO_EARC:
+                self.speaker_volume = None
         _LOGGER.debug(
-            "TV %s volume OCR mode=%s level=%s texts=%s",
+            "TV %s volume OCR mode=%s level=%s missed=%s texts=%s",
             self.client.host,
             result.mode,
             result.level,
+            result.missed,
             result.texts,
         )
         self.async_set_updated_data(self.client.state)
@@ -403,6 +660,14 @@ class HisenseTvHub(DataUpdateCoordinator[TvState]):
             _LOGGER.exception(
                 "Volume backup button %s.%s failed", call.domain, call.service
             )
+
+    def configure_audio_outputs(self, outputs: object | None) -> None:
+        """Store user-defined 内置音箱 / HDMI eARC press sequences."""
+        try:
+            self.audio_outputs = copy_sources(normalize_custom_sources(outputs))
+        except ValueError:
+            _LOGGER.warning("Ignoring invalid audio outputs", exc_info=True)
+            self.audio_outputs = []
 
     def configure_custom_sources(
         self,
@@ -477,7 +742,7 @@ class HisenseTvHub(DataUpdateCoordinator[TvState]):
         return bool(self.tv.muted)
 
     def _schedule_volume_feedback(self, delta: int, mode_before: str) -> None:
-        self.hass.async_create_task(self._async_volume_feedback(delta, mode_before))
+        self._create_background_task(self._async_volume_feedback(delta, mode_before))
 
     async def _async_volume_feedback(self, delta: int, mode_before: str) -> None:
         """Crop the volume OSD after the keys, and retry eARC once on a miss."""
@@ -494,7 +759,7 @@ class HisenseTvHub(DataUpdateCoordinator[TvState]):
             _LOGGER.exception("TV %s volume feedback failed", self.client.host)
 
     def _schedule_mute_match(self) -> None:
-        self.hass.async_create_task(self._async_mute_feedback())
+        self._create_background_task(self._async_mute_feedback())
 
     async def _async_mute_feedback(self) -> None:
         try:
@@ -569,6 +834,39 @@ class HisenseTvHub(DataUpdateCoordinator[TvState]):
                 None, client._wait_for_remoter
             )
 
+    async def _async_run_action_sequence(
+        self, actions: list[str], *, delay: float
+    ) -> None:
+        """Run a mixed TV-key / HA-button sequence (shared by sources & audio outputs)."""
+        kinds = {
+            classified[0]
+            for action in actions
+            if (classified := classify_source_action(action)) is not None
+        }
+        if KIND_KEY in kinds:
+            await self._ensure_source_control()
+        if kinds == {KIND_KEY}:
+            await self.client.async_run_key_sequence(
+                actions_to_wire_keys(actions), delay=delay
+            )
+            return
+        for step, action in enumerate(actions):
+            classified = classify_source_action(action)
+            if classified is None:
+                raise HomeAssistantError(f"Unknown source action {action!r}")
+            kind, value = classified
+            if kind == KIND_KEY:
+                await self.async_send_key(value)
+            else:
+                await self.hass.services.async_call(
+                    "button",
+                    "press",
+                    {ATTR_ENTITY_ID: value},
+                    blocking=True,
+                )
+            if step < len(actions) - 1 and delay > 0:
+                await asyncio.sleep(delay)
+
     async def async_press_source_buttons(self, source: str) -> None:
         """Run a custom source KEY / HA-button sequence (TCL layout)."""
         custom = find_custom_source(self.custom_sources, source)
@@ -578,34 +876,8 @@ class HisenseTvHub(DataUpdateCoordinator[TvState]):
         if not actions:
             raise HomeAssistantError(f"Custom source {source!r} has no presses")
         delay = source_key_delay(custom, self.source_key_delay)
-        kinds = {
-            classified[0]
-            for action in actions
-            if (classified := classify_source_action(action)) is not None
-        }
         try:
-            await self._ensure_source_control()
-            if kinds == {KIND_KEY}:
-                await self.client.async_run_key_sequence(
-                    actions_to_wire_keys(actions), delay=delay
-                )
-            else:
-                for step, action in enumerate(actions):
-                    classified = classify_source_action(action)
-                    if classified is None:
-                        raise HomeAssistantError(f"Unknown source action {action!r}")
-                    kind, value = classified
-                    if kind == KIND_KEY:
-                        await self.async_send_key(value)
-                    else:
-                        await self.hass.services.async_call(
-                            "button",
-                            "press",
-                            {ATTR_ENTITY_ID: value},
-                            blocking=True,
-                        )
-                    if step < len(actions) - 1 and delay > 0:
-                        await asyncio.sleep(delay)
+            await self._async_run_action_sequence(actions, delay=delay)
         except HomeAssistantError:
             raise
         except (RuntimeError, ConnectionError, OSError) as err:

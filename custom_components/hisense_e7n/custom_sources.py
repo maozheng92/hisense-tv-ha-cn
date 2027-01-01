@@ -33,6 +33,7 @@ ATTR_HIDDEN = "hidden"
 ATTR_BUTTONS = "buttons"
 ATTR_INTERVAL = "interval"
 ATTR_ACTIONS = "actions"
+ATTR_SEQUENCE_TEXT = "sequence_text"
 ATTR_ADD_MORE = "add_more"
 ATTR_EDIT_SEQUENCE = "edit_sequence"
 ATTR_GO_BACK = "go_back"
@@ -99,7 +100,26 @@ _KEY_LABELS = {
 
 _NAME_SPLIT = re.compile(r"\s*[:：|＝=]\s*", re.UNICODE)
 _KEY_SPLIT = re.compile(r"[\s,，、+/|]+")
+_SEQ_TOKEN_SPLIT = re.compile(r"(?:\s*(?:->|→|[,，、;；])\s*|\s+)")
+_SEQ_REPEAT_RE = re.compile(r"^(.+?)\s*[*×xX]\s*(\d+)$")
+_ASCII_KEY_RE = re.compile(r"^KEY_[A-Z0-9_]+$")
 _SOURCE_KEY_PREFIX = "key:"
+_SHORT_KEY_ZH = {
+    "up": "上",
+    "down": "下",
+    "left": "左",
+    "right": "右",
+    "ok": "确认",
+    "back": "返回",
+    "menu": "菜单",
+    "home": "主页",
+    "power": "电源",
+    "volume_up": "音量+",
+    "volume_down": "音量-",
+    "mute": "静音",
+    "source": "信号源",
+    "settings": "设置",
+}
 
 
 def normalize_name(name: Any) -> str:
@@ -308,6 +328,82 @@ def collapse_source_actions(raw: Any) -> list[tuple[str, int]]:
         else:
             out.append((value, 1))
     return out
+
+
+def has_non_adjacent_repeats(raw: Any) -> bool:
+    """True when an action repeats after another action (e.g. down, right, down)."""
+    seen: set[str] = set()
+    for value, _count in collapse_source_actions(raw):
+        if value in seen:
+            return True
+        seen.add(value)
+    return False
+
+
+def _classify_sequence_token(token: str) -> tuple[str, str] | None:
+    text = token.strip()
+    if not text:
+        return None
+    if text.startswith("button.") and text.count(".") == 1 and text.split(".", 1)[1]:
+        return (KIND_BUTTON, text)
+    if text.startswith(_SOURCE_KEY_PREFIX):
+        return classify_source_action(text)
+    short = text.casefold()
+    if short in HISENSE_SOURCE_KEYS:
+        return (KIND_KEY, HISENSE_SOURCE_KEYS[short])
+    if _ASCII_KEY_RE.fullmatch(text.upper()):
+        return (KIND_KEY, text.upper())
+    try:
+        wire = normalize_key(text)
+    except ValueError:
+        return None
+    if wire in _WIRE_TO_SHORT:
+        return (KIND_KEY, wire)
+    return None
+
+
+def parse_ordered_sequence_text(raw: Any) -> tuple[list[str], list[str]]:
+    """Parse an ordered sequence allowing repeated keys (e.g. ``下, 右, 下``).
+
+    Supports commas, spaces, ``→`` / ``->``, Chinese/English key names,
+    ``button.*`` entity IDs, and optional ``*N`` / ``×N`` repeat suffixes.
+    """
+    text = str(raw or "").strip()
+    if not text:
+        return [], []
+    actions: list[str] = []
+    unknown: list[str] = []
+    for part in _SEQ_TOKEN_SPLIT.split(text):
+        token = part.strip()
+        if not token:
+            continue
+        count = 1
+        match = _SEQ_REPEAT_RE.fullmatch(token)
+        if match is not None:
+            token = match.group(1).strip()
+            count = parse_repeat(match.group(2))
+        classified = _classify_sequence_token(token)
+        if classified is None:
+            unknown.append(part.strip())
+            continue
+        kind, value = classified
+        stored = value if kind == KIND_BUTTON else _store_key(value)
+        actions.extend([stored] * count)
+    return actions, unknown
+
+
+def format_sequence_text(raw: Any, *, chinese: bool = False) -> str:
+    """Format an action sequence for pre-filling the ordered text input."""
+    parts: list[str] = []
+    for value, count in collapse_source_actions(raw):
+        classified = classify_source_action(value)
+        if classified is not None and classified[0] == KIND_KEY:
+            short = _store_key(classified[1])
+            label = _SHORT_KEY_ZH.get(short, short) if chinese else short
+        else:
+            label = value
+        parts.append(f"{label}×{count}" if count > 1 else label)
+    return ", ".join(parts)
 
 
 def expand_source_steps(steps: list[tuple[str, int]]) -> list[str]:

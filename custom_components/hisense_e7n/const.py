@@ -44,6 +44,7 @@ CONF_USE_SSL = "use_ssl"
 CONF_BLE_ADDRESS = "ble_address"
 CONF_CUSTOM_SOURCES = "custom_sources"
 CONF_CUSTOM_SOURCES_TEXT = "custom_sources_text"
+CONF_AUDIO_OUTPUTS = "audio_outputs"
 CONF_SOURCE_KEY_DELAY = "source_key_delay"
 CONF_OCR_URL = "ocr_url"
 CONF_OCR_DELAY = "ocr_delay"
@@ -76,6 +77,8 @@ VOLUME_TYPE_ARC = 1
 VOLUME_TYPE_MUTE = 2
 # TV-speaker KEY_VOLUME* pacing (not a substitute for ARC CEC volume).
 VOLUME_KEY_PAUSE = 0.05
+VOLUME_SPEAKER_GAP = 0.08
+VOLUME_SPEAKER_RETRIES = 1
 VOLUME_KEY_IDLE_WARMUP = 1.5
 # eARC CEC: one LAN KEY_VOLUME per press (MQTT sendkey does not move volume).
 # Dual MQTT+LAN (15:51) flooded CEC. 1.22.9 LAN retry jumped +2 — reverted.

@@ -15,6 +15,7 @@ from .certs_util import resolve_cert_candidates
 from .const import (
     CONF_ACCESS_TOKEN,
     CONF_AUTH_MODE,
+    CONF_AUDIO_OUTPUTS,
     CONF_CLIENT_CERT,
     CONF_CLIENT_KEY,
     CONF_CLIENT_UUID,
@@ -151,6 +152,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         data.get(CONF_CUSTOM_SOURCES),
         delay=data.get(CONF_SOURCE_KEY_DELAY, DEFAULT_SOURCE_KEY_DELAY),
     )
+    hub.configure_audio_outputs(data.get(CONF_AUDIO_OUTPUTS))
     hub.configure_ocr(
         url=data.get(CONF_OCR_URL),
         delay=data.get(CONF_OCR_DELAY),
@@ -187,6 +189,8 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Unload a config entry."""
     unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     stored = hass.data[DOMAIN].pop(entry.entry_id, None)
+    if stored and DATA_COORDINATOR in stored:
+        stored[DATA_COORDINATOR].async_shutdown()
     if stored and DATA_CLIENT in stored:
         await stored[DATA_CLIENT].async_disconnect()
     if getattr(entry, "runtime_data", None) is not None:
